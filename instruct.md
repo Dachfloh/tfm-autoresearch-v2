@@ -44,12 +44,12 @@ Both start as **uniform random legal action** (the blank baseline).
 ./target/release/tfm_eval --policy-a candidate --policy-b incumbent
 ```
 
-- Plays **5000 games**: seeds 1–2500 in *both* seat directions, pooled (the engine's
+- Plays **10000 games**: seeds 1–5000 in *both* seat directions, pooled (the engine's
   seat 0 has a structural advantage, so each seed is played with the candidate in
   seat 0 and in seat 1).
 - Prints winrates, draws, per-direction winrates, average generation, average VP,
   VP margin, and move counts.
-- Fixed decision rule: **keep iff candidate winrate > 50%** over all 5000 games.
+- Fixed decision rule: **keep iff candidate winrate > 50%** over all 10000 games.
 
 ## Experiment loop (per experiment)
 
@@ -90,5 +90,5 @@ Both start as **uniform random legal action** (the blank baseline).
   `tfm_engine_rs::rng::PythonRng`; anything else you need, write in the policy.
 - Every experiment is timed with the bash `time` wrapper and **limited to 5 minutes**
   wall clock; over the limit = void.
-- Always evaluate with the full **5000 games**; the keep threshold is strictly > 50%.
+- Always evaluate with the full **10000 games**; the keep threshold is strictly > 50%.
 - `results.tsv` is never committed.

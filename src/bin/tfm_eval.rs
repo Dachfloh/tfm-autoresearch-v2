@@ -6,7 +6,7 @@
 //! Usage:
 //!   tfm_eval --policy-a <name> --policy-b <name> [--games N]
 //!
-//! With the default N=5000, seeds 1..=2500 are each played in BOTH seat
+//! With the default N=10000, seeds 1..=5000 are each played in BOTH seat
 //! directions (policy A in seat 0, then policy A in seat 1) and the
 //! results are pooled. The double direction cancels the engine's seat-0
 //! advantage (~55% between identical policies) and pairs every seed
@@ -130,7 +130,7 @@ fn main() {
         std::process::exit(2);
     };
     let games: usize = flag("--games")
-        .unwrap_or_else(|| "5000".to_string())
+        .unwrap_or_else(|| "10000".to_string())
         .parse()
         .expect("--games must be an integer");
     let per_direction = games / 2;
