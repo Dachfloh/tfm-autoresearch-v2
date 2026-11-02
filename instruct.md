@@ -131,7 +131,7 @@ printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$(git rev-parse --short HEAD)" \
    ```bash
    time bash -c 'cargo build --release && ./target/release/tfm_eval --policy-a candidate --policy-b incumbent'
    ```
-   **5-minute limit:** if `real` exceeds 5:00, the experiment is void → treat as
+   **2-minute limit:** if `real` exceeds 2:00, the experiment is void → treat as
    DISCARD.
 5. Verdict:
    - candidate winrate > 50% → **KEEP** — promote the candidate and commit the
@@ -165,7 +165,7 @@ printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$(git rev-parse --short HEAD)" \
   `incumbent.rs`).
 - **No new dependencies** — randomness comes from the engine's
   `tfm_engine_rs::rng::PythonRng`; anything else you need, write in the policy.
-- Every experiment is timed with the bash `time` wrapper and **limited to 5 minutes**
+- Every experiment is timed with the bash `time` wrapper and **limited to 2 minutes**
   wall clock; over the limit = void.
 - Always evaluate with the full **10000 games**; the keep threshold is strictly > 50%.
 - `results.tsv` is never committed — it is appended after commits/reverts,
