@@ -1,5 +1,7 @@
 # tfm-autoresearch — Terraforming Mars policy autoresearch loop
 
+You are an AI agent searching for the optimal policy for the board game terraforming mars.
+
 ## Situation
 
 `../tfm-engine/` (the sibling checkout) is a **frozen Rust game-rules engine** — a
@@ -28,6 +30,13 @@ Named policies are resolved per game through the registry in `src/policies/mod.r
   legal action; never edit this file)
 
 Incumbent and candidate both start as copies of the random baseline.
+
+**Rules reference:** the official rulebook is available as markdown in
+`TMRULESFINAL.md` (converted from the PDF). Read it to understand the game.
+When the rulebook and the engine disagree, the **engine is authoritative** —
+it plays a fixed variant (2 players, Prelude ON, Corporate Era ON, drafting
+ON, Colonies OFF, Tharsis board) and deliberately replicates some quirky
+behaviors (`../tfm-engine/docs/python-engine-bugs.md`).
 
 ## Setup (once)
 
@@ -101,12 +110,18 @@ no commit, no `results.tsv` entry.
 
 - **Never modify**: `../tfm-engine/` (engine, rules, tests, goldens), `src/lib.rs`,
   `src/bin/tfm_eval.rs`, `Cargo.toml`, `.cargo/`, `src/policies/random.rs` (the frozen
-  baseline), or any packages/tooling. The only files you may change are
-  `src/policies/candidate.rs`, helper modules registered in `src/policies/mod.rs`
-  (plus, on KEEP, the `cp` into `incumbent.rs`).
+  baseline), `TMRULESFINAL.md` (the rules reference), or any packages/tooling. The
+  only files you may change are `src/policies/candidate.rs`, helper modules
+  registered in `src/policies/mod.rs` (plus, on KEEP, the `cp` into `incumbent.rs`).
 - **No new dependencies** — randomness comes from the engine's
   `tfm_engine_rs::rng::PythonRng`; anything else you need, write in the policy.
 - Every experiment is timed with the bash `time` wrapper and **limited to 5 minutes**
   wall clock; over the limit = void.
 - Always evaluate with the full **10000 games**; the keep threshold is strictly > 50%.
 - `results.tsv` is never committed.
+
+
+## Never Stop
+
+Do not stop until you are interrupted. The user might be away from the computer or asleep
+so DO NOT ask for permission clarification etc. Continue until you are stopped.
