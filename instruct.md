@@ -24,8 +24,10 @@ Named policies are resolved per game through the registry in `src/policies/mod.r
 
 - `incumbent` (`src/policies/incumbent.rs`) — the current champion
 - `candidate` (`src/policies/candidate.rs`) — the experiment
+- `random` (`src/policies/random.rs`) — the **frozen baseline** (uniform random
+  legal action; never edit this file)
 
-Both start as **uniform random legal action** (the blank baseline).
+Incumbent and candidate both start as copies of the random baseline.
 
 ## Setup (once)
 
@@ -50,6 +52,21 @@ Both start as **uniform random legal action** (the blank baseline).
 - Prints winrates, draws, per-direction winrates, average generation, average VP,
   VP margin, and move counts.
 - Fixed decision rule: **keep iff candidate winrate > 50%** over all 10000 games.
+
+## Baseline
+
+Run the frozen random policy **against itself** as the baseline:
+
+```bash
+./target/release/tfm_eval --policy-a random --policy-b random
+```
+
+Reference numbers (this machine, 10000 games): winrate ≈ 0.4996 for both sides,
+draws ≈ 0.1%, average generation ≈ 17.1, average VP ≈ 74.5 for both sides,
+VP margin exactly 0.000, identical move counts. Any deviation from symmetric
+results means the setup (engine build, harness) is broken — fix before experimenting.
+Use this run to sanity-check the setup at any time; it is **not** an experiment:
+no commit, no `results.tsv` entry.
 
 ## Experiment loop (per experiment)
 
@@ -83,9 +100,10 @@ Both start as **uniform random legal action** (the blank baseline).
 ## Hard rules
 
 - **Never modify**: `../tfm-engine/` (engine, rules, tests, goldens), `src/lib.rs`,
-  `src/bin/tfm_eval.rs`, `Cargo.toml`, `.cargo/`, or any packages/tooling. The only
-  files you may change are in `src/policies/` (plus, on KEEP, the `cp` into
-  `incumbent.rs`).
+  `src/bin/tfm_eval.rs`, `Cargo.toml`, `.cargo/`, `src/policies/random.rs` (the frozen
+  baseline), or any packages/tooling. The only files you may change are
+  `src/policies/candidate.rs`, helper modules registered in `src/policies/mod.rs`
+  (plus, on KEEP, the `cp` into `incumbent.rs`).
 - **No new dependencies** — randomness comes from the engine's
   `tfm_engine_rs::rng::PythonRng`; anything else you need, write in the policy.
 - Every experiment is timed with the bash `time` wrapper and **limited to 5 minutes**
