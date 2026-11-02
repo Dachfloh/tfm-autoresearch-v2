@@ -104,11 +104,16 @@ results means the setup (engine build, harness) is broken — fix before
 experimenting.
 
 Log the baseline as the first `results.tsv` row of the run (it is **not** an
-experiment: no commit, no revert):
+experiment: no commit, no revert). `results.tsv` columns: date, commit, status,
+winrate, avg_gen, cand_avg_vp, inc_avg_vp, cand_avg_sps, inc_avg_sps,
+cand_avg_cards, inc_avg_cards, description — take the metric values from the
+harness output (A = candidate/random seat, B = the other):
 
 ```bash
-printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$(git rev-parse --short HEAD)" \
-  "BASELINE" "<winrate>" "baseline: random vs random" >> results.tsv
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" \
+  "$(git rev-parse --short HEAD)" "BASELINE" "<winrate>" "<avg generation>" \
+  "<avg VP A>" "<avg VP B>" "<avg SPs A>" "<avg SPs B>" \
+  "<avg cards A>" "<avg cards B>" "baseline: random vs random" >> results.tsv
 ```
 
 ## Experiment loop (per experiment)
@@ -146,12 +151,17 @@ printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$(git rev-parse --short HEAD)" \
      ```bash
      git revert --no-edit HEAD
      ```
-6. Log the experiment in the **untracked** `results.tsv` (columns: date,
-   commit, status, winrate, description). The commit is the *experiment* commit
-   from step 3 — not the promotion/revert commit made afterwards:
+6. Log the experiment in the **untracked** `results.tsv` (same column schema
+   as the baseline row: date, commit, status, winrate, avg_gen, cand_avg_vp,
+   inc_avg_vp, cand_avg_sps, inc_avg_sps, cand_avg_cards, inc_avg_cards,
+   description — metrics taken from the harness output, A = candidate,
+   B = incumbent). The commit is the *experiment* commit from step 3 — not
+   the promotion/revert commit made afterwards:
    ```bash
-   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "<experiment commit hash>" \
-     "<KEEP|DISCARD>" "<winrate>" "<short description>" >> results.tsv
+   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" \
+     "<experiment commit hash>" "<KEEP|DISCARD>" "<winrate>" "<avg generation>" \
+     "<avg VP A>" "<avg VP B>" "<avg SPs A>" "<avg SPs B>" \
+     "<avg cards A>" "<avg cards B>" "<short description>" >> results.tsv
    ```
 
 ## Hard rules
