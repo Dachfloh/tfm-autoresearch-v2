@@ -1,0 +1,3 @@
+[build]
+# Mirror the engine's build config so harness games run at engine speed.
+rustflags = ["-C", "target-cpu=native"]

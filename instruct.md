@@ -1,0 +1,94 @@
+# tfm-autoresearch — Terraforming Mars policy autoresearch loop
+
+## Situation
+
+`../tfm-engine/` (the sibling checkout) is a **frozen Rust game-rules engine** — a
+library crate this repo consumes at build time (`Cargo.toml` path dependency); it is
+never modified. It plays the supported 2-player simulator game and always enumerates
+the complete list of legal actions.
+
+A **policy** is a Rust type in this crate implementing the one schema
+(`src/lib.rs`):
+
+```rust
+fn generate_action(&mut self, state: &mut GameState, player_id: usize, actions: &[Action]) -> Action
+```
+
+plus `fn description(&self) -> String` (one line, used in commit messages and logs).
+The engine hands the policy the game state and the full legal-action list; the policy
+returns one of them. **What happens inside the policy is of no concern to the
+engine** — any logic, any data structures, maximum freedom. Policies run at native
+Rust speed (the whole loop is one compiled binary; no interpreter in the path).
+
+Named policies are resolved per game through the registry in `src/policies/mod.rs`:
+
+- `incumbent` (`src/policies/incumbent.rs`) — the current champion
+- `candidate` (`src/policies/candidate.rs`) — the experiment
+
+Both start as **uniform random legal action** (the blank baseline).
+
+## Setup (once)
+
+- Build (from this directory): `cargo build --release` → `target/release/tfm_eval`.
+- Frozen parts: `src/lib.rs` (schema + bridge), `src/bin/tfm_eval.rs` (harness),
+  `Cargo.toml` / `.cargo/` (packages/build flags), `../tfm-engine/` (engine, rules,
+  tests, goldens).
+- Editable surface: `src/policies/**` — `candidate.rs` always, extra helper modules
+  and registry names as needed (`incumbent` and `candidate` must keep resolving).
+- This directory is a **fresh git repo**; `results.tsv` is gitignored. Every
+  experiment is one commit in this repo.
+
+## Evaluation
+
+```bash
+./target/release/tfm_eval --policy-a candidate --policy-b incumbent
+```
+
+- Plays **5000 games**: seeds 1–2500 in *both* seat directions, pooled (the engine's
+  seat 0 has a structural advantage, so each seed is played with the candidate in
+  seat 0 and in seat 1).
+- Prints winrates, draws, per-direction winrates, average generation, average VP,
+  VP margin, and move counts.
+- Fixed decision rule: **keep iff candidate winrate > 50%** over all 5000 games.
+
+## Experiment loop (per experiment)
+
+1. Start from the current champion:
+   `cp src/policies/incumbent.rs src/policies/candidate.rs`
+2. Edit `src/policies/candidate.rs` — one idea per experiment; update `description`.
+   Keep the frozen `ThePolicy` shape: `pub struct ThePolicy` with
+   `pub fn new(seed: u64, seat: usize) -> Self` — that is what makes promotion by
+   `cp` work (`seed` = game seed, `seat` = 0/1; ignore them if unused).
+3. Run the experiment **under the bash `time` wrapper** (build + evaluation):
+   ```bash
+   time bash -c 'cargo build --release && ./target/release/tfm_eval --policy-a candidate --policy-b incumbent'
+   ```
+   **5-minute limit:** if `real` exceeds 5:00, the experiment is void → treat as
+   DISCARD, do not keep the policy.
+4. Verdict: candidate winrate > 50% → **KEEP**:
+   `cp src/policies/candidate.rs src/policies/incumbent.rs`.
+   Otherwise → **DISCARD** (incumbent unchanged).
+5. Commit every experiment (kept or discarded) as one commit:
+   ```bash
+   git add -A
+   git commit -m "exp: <short description> — winrate <W> <KEEP|DISCARD>"
+   ```
+6. Log it in the **untracked** `results.tsv` (columns: date, commit, status,
+   winrate, description):
+   ```bash
+   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$(git rev-parse --short HEAD)" \
+     "<KEEP|DISCARD>" "<winrate>" "<short description>" >> results.tsv
+   ```
+
+## Hard rules
+
+- **Never modify**: `../tfm-engine/` (engine, rules, tests, goldens), `src/lib.rs`,
+  `src/bin/tfm_eval.rs`, `Cargo.toml`, `.cargo/`, or any packages/tooling. The only
+  files you may change are in `src/policies/` (plus, on KEEP, the `cp` into
+  `incumbent.rs`).
+- **No new dependencies** — randomness comes from the engine's
+  `tfm_engine_rs::rng::PythonRng`; anything else you need, write in the policy.
+- Every experiment is timed with the bash `time` wrapper and **limited to 5 minutes**
+  wall clock; over the limit = void.
+- Always evaluate with the full **5000 games**; the keep threshold is strictly > 50%.
+- `results.tsv` is never committed.

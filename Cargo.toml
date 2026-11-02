@@ -1,0 +1,17 @@
+[package]
+name = "tfm_autoresearch"
+version = "0.1.0"
+edition = "2024"
+description = "Autoresearch loop for Terraforming Mars policies (consumes the frozen tfm-engine as a library)"
+
+[dependencies]
+tfm_engine_rs = { path = "../tfm-engine/rust" }
+rayon = "1"
+
+[[bin]]
+name = "tfm_eval"
+path = "src/bin/tfm_eval.rs"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
