@@ -51,6 +51,30 @@ behaviors (`../tfm-engine/docs/python-engine-bugs.md`).
   (`git revert`), a KEEP is promoted and committed. The `results.tsv` log stays
   untracked so that it never dirties the tree for those commits/reverts.
 
+## Run setup (at the start of every experiment run)
+
+1. **Read user ideas:** if `user-ideas.md` was changed by the user, read it —
+   the user's ideas take priority in this run's experiment planning.
+2. **Create the run branch** — always *before* running and logging the
+   baseline:
+   ```bash
+   git checkout -b autoresearch/<date>
+   ```
+   `<date>` is the current date as lowercase 3-letter month + day without a
+   leading zero — `nov2`, `nov10`, `jan9`. Create the branch from the current
+   HEAD (the previous run's branch tip, or `main` on the first run) so the
+   champion lineage continues; branches are never merged back. If a branch with
+   today's name already exists, append `-2`, `-3`, …
+3. **Commit the user ideas, if changed**, as the FIRST commit of the new
+   branch:
+   ```bash
+   git add user-ideas.md
+   git commit -m "user ideas <date>"
+   ```
+   If `user-ideas.md` is unchanged, skip this commit.
+4. **Run and log the baseline** (see Baseline) to verify the setup before any
+   experiments.
+
 ## Evaluation
 
 ```bash
@@ -66,7 +90,8 @@ behaviors (`../tfm-engine/docs/python-engine-bugs.md`).
 
 ## Baseline
 
-Run the frozen random policy **against itself** as the baseline:
+Run the frozen random policy **against itself** — this happens at the START of
+every run, right after creating the run branch:
 
 ```bash
 ./target/release/tfm_eval --policy-a random --policy-b random
@@ -75,9 +100,16 @@ Run the frozen random policy **against itself** as the baseline:
 Reference numbers (this machine, 10000 games): winrate ≈ 0.4996 for both sides,
 draws ≈ 0.1%, average generation ≈ 17.1, average VP ≈ 74.5 for both sides,
 VP margin exactly 0.000, identical move counts. Any deviation from symmetric
-results means the setup (engine build, harness) is broken — fix before experimenting.
-Use this run to sanity-check the setup at any time; it is **not** an experiment:
-no commit, no `results.tsv` entry.
+results means the setup (engine build, harness) is broken — fix before
+experimenting.
+
+Log the baseline as the first `results.tsv` row of the run (it is **not** an
+experiment: no commit, no revert):
+
+```bash
+printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$(git rev-parse --short HEAD)" \
+  "BASELINE" "<winrate>" "baseline: random vs random" >> results.tsv
+```
 
 ## Experiment loop (per experiment)
 
@@ -126,9 +158,11 @@ no commit, no `results.tsv` entry.
 
 - **Never modify**: `../tfm-engine/` (engine, rules, tests, goldens), `src/lib.rs`,
   `src/bin/tfm_eval.rs`, `Cargo.toml`, `.cargo/`, `src/policies/random.rs` (the frozen
-  baseline), `TMRULESFINAL.md` (the rules reference), or any packages/tooling. The
-  only files you may change are `src/policies/candidate.rs`, helper modules
-  registered in `src/policies/mod.rs` (plus, on KEEP, the `cp` into `incumbent.rs`).
+  baseline), `TMRULESFINAL.md` (the rules reference), `user-ideas.md` (the user's
+  input file — read-only for the agent; commit it, never edit it), or any
+  packages/tooling. The only files you may change are `src/policies/candidate.rs`,
+  helper modules registered in `src/policies/mod.rs` (plus, on KEEP, the `cp` into
+  `incumbent.rs`).
 - **No new dependencies** — randomness comes from the engine's
   `tfm_engine_rs::rng::PythonRng`; anything else you need, write in the policy.
 - Every experiment is timed with the bash `time` wrapper and **limited to 5 minutes**
