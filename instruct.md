@@ -47,7 +47,9 @@ behaviors (`../tfm-engine/docs/python-engine-bugs.md`).
 - Editable surface: `src/policies/**` — `candidate.rs` always, extra helper modules
   and registry names as needed (`incumbent` and `candidate` must keep resolving).
 - This directory is a **fresh git repo**; `results.tsv` is gitignored. Every
-  experiment is one commit in this repo.
+  experiment is committed **before** it is evaluated; a DISCARD is then reverted
+  (`git revert`), a KEEP is promoted and committed. The `results.tsv` log stays
+  untracked so that it never dirties the tree for those commits/reverts.
 
 ## Evaluation
 
@@ -85,24 +87,38 @@ no commit, no `results.tsv` entry.
    Keep the frozen `TfmPolicy` shape: `pub struct TfmPolicy` with
    `pub fn new(seed: u64, seat: usize) -> Self` — that is what makes promotion by
    `cp` work (`seed` = game seed, `seat` = 0/1; ignore them if unused).
-3. Run the experiment **under the bash `time` wrapper** (build + evaluation):
+3. **Commit the experiment BEFORE evaluating it** — the evaluation runs on a
+   clean tree, and this is the commit hash you log later:
+   ```bash
+   git add -A
+   git commit -m "exp: <short description>"
+   ```
+   `results.tsv` is untracked precisely so that logging never dirties the tree
+   — commits and reverts below stay clean.
+4. Run the experiment **under the bash `time` wrapper** (build + evaluation):
    ```bash
    time bash -c 'cargo build --release && ./target/release/tfm_eval --policy-a candidate --policy-b incumbent'
    ```
    **5-minute limit:** if `real` exceeds 5:00, the experiment is void → treat as
-   DISCARD, do not keep the policy.
-4. Verdict: candidate winrate > 50% → **KEEP**:
-   `cp src/policies/candidate.rs src/policies/incumbent.rs`.
-   Otherwise → **DISCARD** (incumbent unchanged).
-5. Commit every experiment (kept or discarded) as one commit:
+   DISCARD.
+5. Verdict:
+   - candidate winrate > 50% → **KEEP** — promote the candidate and commit the
+     promotion:
+     ```bash
+     cp src/policies/candidate.rs src/policies/incumbent.rs
+     git add -A
+     git commit -m "promote: <short description> (winrate <W>)"
+     ```
+   - otherwise → **DISCARD** — revert the experiment commit (the incumbent is
+     untouched and the tree returns to the champion state):
+     ```bash
+     git revert --no-edit HEAD
+     ```
+6. Log the experiment in the **untracked** `results.tsv` (columns: date,
+   commit, status, winrate, description). The commit is the *experiment* commit
+   from step 3 — not the promotion/revert commit made afterwards:
    ```bash
-   git add -A
-   git commit -m "exp: <short description> — winrate <W> <KEEP|DISCARD>"
-   ```
-6. Log it in the **untracked** `results.tsv` (columns: date, commit, status,
-   winrate, description):
-   ```bash
-   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$(git rev-parse --short HEAD)" \
+   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "<experiment commit hash>" \
      "<KEEP|DISCARD>" "<winrate>" "<short description>" >> results.tsv
    ```
 
@@ -118,7 +134,8 @@ no commit, no `results.tsv` entry.
 - Every experiment is timed with the bash `time` wrapper and **limited to 5 minutes**
   wall clock; over the limit = void.
 - Always evaluate with the full **10000 games**; the keep threshold is strictly > 50%.
-- `results.tsv` is never committed.
+- `results.tsv` is never committed — it is appended after commits/reverts,
+  so it must never show up as a tracked modification.
 
 
 ## Never Stop
