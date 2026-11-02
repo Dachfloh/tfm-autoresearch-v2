@@ -12,11 +12,11 @@ use tfm_engine_rs::state::GameState;
 
 use crate::Policy;
 
-pub struct ThePolicy {
+pub struct TfmPolicy {
     rng: PythonRng,
 }
 
-impl ThePolicy {
+impl TfmPolicy {
     pub fn new(seed: u64, seat: usize) -> Self {
         // Distinct stream per seat, so both seats can run this policy
         // in the same game without producing identical choices.
@@ -26,7 +26,7 @@ impl ThePolicy {
     }
 }
 
-impl Policy for ThePolicy {
+impl Policy for TfmPolicy {
     fn description(&self) -> String {
         "random legal action (frozen baseline)".to_string()
     }

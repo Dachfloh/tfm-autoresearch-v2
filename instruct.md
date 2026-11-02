@@ -82,7 +82,7 @@ no commit, no `results.tsv` entry.
 1. Start from the current champion:
    `cp src/policies/incumbent.rs src/policies/candidate.rs`
 2. Edit `src/policies/candidate.rs` — one idea per experiment; update `description`.
-   Keep the frozen `ThePolicy` shape: `pub struct ThePolicy` with
+   Keep the frozen `TfmPolicy` shape: `pub struct TfmPolicy` with
    `pub fn new(seed: u64, seat: usize) -> Self` — that is what makes promotion by
    `cp` work (`seed` = game seed, `seat` = 0/1; ignore them if unused).
 3. Run the experiment **under the bash `time` wrapper** (build + evaluation):
