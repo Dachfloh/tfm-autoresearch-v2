@@ -180,27 +180,31 @@ fn main() {
     println!("avg VP margin A-B: {:+.3}", avg(&a_vps) - avg(&b_vps));
     println!();
 
-    let counts_line = |c: &SeatCounts| -> String {
-        format!(
-            "cards {:7.2}   sps {:6.2}   passes {:6.2}",
-            c.cards as f64,
-            c.sps as f64,
-            c.passes as f64
-        )
+    // True (float) averages — integer division here would truncate (bug fix,
+    // user-reported: counts printed as exact integers).
+    let avg_of = |get: fn(&GameRecord) -> i64| -> f64 {
+        records.iter().map(|r| get(r) as f64).sum::<f64>() / n as f64
     };
-    let a_avg = SeatCounts {
-        cards: records.iter().map(|r| r.a_counts.cards).sum::<i64>() / n as i64,
-        sps: records.iter().map(|r| r.a_counts.sps).sum::<i64>() / n as i64,
-        passes: records.iter().map(|r| r.a_counts.passes).sum::<i64>() / n as i64,
-    };
-    let b_avg = SeatCounts {
-        cards: records.iter().map(|r| r.b_counts.cards).sum::<i64>() / n as i64,
-        sps: records.iter().map(|r| r.b_counts.sps).sum::<i64>() / n as i64,
-        passes: records.iter().map(|r| r.b_counts.passes).sum::<i64>() / n as i64,
+    let counts_line = |cards: f64, sps: f64, passes: f64| -> String {
+        format!("cards {cards:7.2}   sps {sps:6.2}   passes {passes:6.2}")
     };
     println!("avg moves per game:");
-    println!("  A : {}", counts_line(&a_avg));
-    println!("  B : {}", counts_line(&b_avg));
+    println!(
+        "  A : {}",
+        counts_line(
+            avg_of(|r| r.a_counts.cards),
+            avg_of(|r| r.a_counts.sps),
+            avg_of(|r| r.a_counts.passes)
+        )
+    );
+    println!(
+        "  B : {}",
+        counts_line(
+            avg_of(|r| r.b_counts.cards),
+            avg_of(|r| r.b_counts.sps),
+            avg_of(|r| r.b_counts.passes)
+        )
+    );
     println!();
 
     let verdict = if winrate_a > 0.5 { "KEEP" } else { "DISCARD" };
