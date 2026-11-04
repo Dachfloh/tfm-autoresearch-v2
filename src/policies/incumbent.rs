@@ -1,4 +1,10 @@
-//! CANDIDATE policy — 1-ply lookahead mid-game engine (v5).
+//! CANDIDATE policy — lookahead + SP race + deduped probes (v22).
+//!
+//! Experiment 29 (cap 32) still measured 49.94%: the residual gap to
+//! v15's 51.83% traces to STATIC pending resolution (v15 probed hex
+//! placements and read +50 deltas). Experiment 30 restores probed
+//! pending decisions: the 12 highest static-scored options are probed
+//! with real lookahead values, bounded so the evaluation stays fast.
 //!
 //! Experiment 11: two calibration fixes over v4 — (a) the hand term now
 //! values card effects at the realized scale (VP 5 MC + horizon TR
@@ -42,7 +48,7 @@ const HORIZON: f64 = 15.0;
 /// Generations of production income a mid-game static fallback play expects.
 const MID_HORIZON: f64 = 7.0;
 /// Max probes per decision (cap for pathological action lists).
-const PROBE_CAP: usize = 48;
+const PROBE_CAP: usize = 32;
 /// Passing scores this much worse than doing nothing: borderline
 /// actions (negative but small) still beat passing — MC held idle is
 /// dead value; only clearly-bad actions (junk cards, hostile awards)
@@ -319,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy + guards + opening + draft picks + 1-ply lookahead v5 (pass=-6, realized hand values)".to_string()
+        "lookahead + SP race (cost+24) + deduped probes + probed pending (v24)".to_string()
     }
 
     fn generate_action(
@@ -388,6 +394,54 @@ impl Policy for TfmPolicy {
                 }
             }
         }
+        // PINNED real-SP race with liquidity buffer (cost + 24): the
+        // winning buffer (ladder: 0→-6.5, 8→-4.6, 16→-2.6, 24→+2.47 VP).
+        {
+            let mut sp_best: Option<(i64, usize)> = None;
+            for (i, a) in actions.iter().enumerate() {
+                if let Action::StandardProject { name, cost, .. } = a {
+                    let s = score(state, player_id, a);
+                    if matches!(name, SpName::Asteroid | SpName::Aquifer | SpName::Greenery)
+                        && s > 0
+                        && state.players[player_id].mc >= cost + 24
+                        && sp_best.map_or(true, |(bs, _)| s > bs)
+                    {
+                        sp_best = Some((s, i));
+                    }
+                }
+            }
+            if let Some((_, i)) = sp_best {
+                return actions[i].clone();
+            }
+        }
+        // Pending prompts: probe the 12 options with the best static
+        // option scores. Full probing here was worth ~1.7% winrate
+        // (v15's hex placements read +50 deltas); static-only resolution
+        // (v17-v23) gave it back. 12 bounded probes keep the cost low.
+        if state.players[player_id].pending_player_decision.is_some() {
+            let mut order: Vec<usize> = (0..actions.len()).collect();
+            order.sort_by_key(|&i| {
+                std::cmp::Reverse(decision_option_score(state, player_id, &actions[i]))
+            });
+            order.truncate(12);
+            let horizon = remaining_horizon(state.generation);
+            let mut memo: Vec<(usize, u32, f64)> = Vec::new();
+            let base = lookahead_value(state, player_id, 1.0, horizon, &mut memo);
+            let mut best_delta = f64::MIN;
+            let mut best_i = 0usize;
+            for &i in &order {
+                let mut probe = state.clone();
+                if apply_action_mut(&mut probe, player_id, &actions[i]).is_err() {
+                    continue;
+                }
+                let v = lookahead_value(&probe, player_id, 1.0, horizon, &mut memo);
+                if v > best_delta {
+                    best_delta = v;
+                    best_i = i;
+                }
+            }
+            return actions[best_i].clone();
+        }
         // 1-ply lookahead with chain-resolved pending decisions: pass is
         // the 0-delta baseline; only actions with positive value win.
         if !actions
@@ -399,14 +453,24 @@ impl Policy for TfmPolicy {
             let base = lookahead_value(state, player_id, 1.0, horizon, &mut memo);
             // Candidates to probe (skip pass variants); cap list length.
             let mut probe_list: Vec<usize> = Vec::new();
+            let mut seen_cards: Vec<u32> = Vec::new();
             for (i, action) in actions.iter().enumerate() {
-                if matches!(
-                    action,
-                    Action::Pass | Action::PassSecondAction | Action::SellPatents { .. }
-                ) {
-                    continue;
+                match action {
+                    Action::Pass | Action::PassSecondAction | Action::SellPatents { .. } => {
+                        continue;
+                    }
+                    // Payment variants of the same card share one probe:
+                    // the engine resolves exact payment inside each, and
+                    // their value deltas are near-identical.
+                    Action::PlayCard { card_id, .. } => {
+                        if seen_cards.contains(card_id) {
+                            continue;
+                        }
+                        seen_cards.push(*card_id);
+                        probe_list.push(i);
+                    }
+                    _ => probe_list.push(i),
                 }
-                probe_list.push(i);
             }
             if probe_list.len() > PROBE_CAP {
                 probe_list.sort_by_key(|&i| std::cmp::Reverse(score(state, player_id, &actions[i])));
