@@ -1,10 +1,10 @@
 //! CANDIDATE policy — lookahead + SP race + deduped probes (v22).
 //!
-//! Experiment 28 (v22) measured 49.87% at a 50-second evaluation —
-//! the payment-variant dedupe bought ~90 seconds of budget headroom.
-//! Experiment 29 spends part of it restoring decision quality: the
-//! probe list cap rises from 16 to 32 (near-exhaustive for typical
-//! action lists) while keeping the dedupe and static pending.
+//! Experiment 29 (cap 32) still measured 49.94%: the residual gap to
+//! v15's 51.83% traces to STATIC pending resolution (v15 probed hex
+//! placements and read +50 deltas). Experiment 30 restores probed
+//! pending decisions: the 12 highest static-scored options are probed
+//! with real lookahead values, bounded so the evaluation stays fast.
 //!
 //! Experiment 11: two calibration fixes over v4 — (a) the hand term now
 //! values card effects at the realized scale (VP 5 MC + horizon TR
@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + SP race (cost+24) + deduped cap-32 probes (v23)".to_string()
+        "lookahead + SP race (cost+24) + deduped probes + probed pending (v24)".to_string()
     }
 
     fn generate_action(
@@ -414,26 +414,33 @@ impl Policy for TfmPolicy {
                 return actions[i].clone();
             }
         }
-        // Pending prompts resolve statically (biggest per-decision cost).
+        // Pending prompts: probe the 12 options with the best static
+        // option scores. Full probing here was worth ~1.7% winrate
+        // (v15's hex placements read +50 deltas); static-only resolution
+        // (v17-v23) gave it back. 12 bounded probes keep the cost low.
         if state.players[player_id].pending_player_decision.is_some() {
-            let mut best = vec![0usize];
-            let mut best_score = decision_option_score(state, player_id, &actions[0]);
-            for (i, action) in actions.iter().enumerate().skip(1) {
-                let s = decision_option_score(state, player_id, action);
-                if s > best_score {
-                    best_score = s;
-                    best.clear();
-                    best.push(i);
-                } else if s == best_score {
-                    best.push(i);
+            let mut order: Vec<usize> = (0..actions.len()).collect();
+            order.sort_by_key(|&i| {
+                std::cmp::Reverse(decision_option_score(state, player_id, &actions[i]))
+            });
+            order.truncate(12);
+            let horizon = remaining_horizon(state.generation);
+            let mut memo: Vec<(usize, u32, f64)> = Vec::new();
+            let base = lookahead_value(state, player_id, 1.0, horizon, &mut memo);
+            let mut best_delta = f64::MIN;
+            let mut best_i = 0usize;
+            for &i in &order {
+                let mut probe = state.clone();
+                if apply_action_mut(&mut probe, player_id, &actions[i]).is_err() {
+                    continue;
+                }
+                let v = lookahead_value(&probe, player_id, 1.0, horizon, &mut memo);
+                if v > best_delta {
+                    best_delta = v;
+                    best_i = i;
                 }
             }
-            let idx = if best.len() == 1 {
-                best[0]
-            } else {
-                best[self.rng.choose_index(best.len())]
-            };
-            return actions[idx].clone();
+            return actions[best_i].clone();
         }
         // 1-ply lookahead with chain-resolved pending decisions: pass is
         // the 0-delta baseline; only actions with positive value win.
