@@ -53,7 +53,7 @@ const PROBE_CAP: usize = 32;
 /// actions (negative but small) still beat passing — MC held idle is
 /// dead value; only clearly-bad actions (junk cards, hostile awards)
 /// stay below it and trigger a pass.
-const PASS_PENALTY: f64 = -6.5;
+const PASS_PENALTY: f64 = -6.0;
 
 fn prod_unit_value(res: &str) -> f64 {
     match res {
@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + SP race (cost+32) + pass penalty -6.5 (v30)".to_string()
+        "lookahead + SP race (cost+32) + deduped probes + probed pending (v27)".to_string()
     }
 
     fn generate_action(
