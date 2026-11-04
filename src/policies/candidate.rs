@@ -1,4 +1,8 @@
-//! CANDIDATE policy — 1-ply lookahead mid-game engine (v5).
+//! CANDIDATE policy — lookahead + SP race with bigger buffer (v15).
+//!
+//! Experiment 20: same as the buffered pin (which recovered +5.6
+//! percent over the unbuffered race) but reserving cost + 24 MC before
+//! any pinned standard project, trading race speed for liquidity.
 //!
 //! Experiment 11: two calibration fixes over v4 — (a) the hand term now
 //! values card effects at the realized scale (VP 5 MC + horizon TR
@@ -319,7 +323,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy + guards + opening + draft picks + 1-ply lookahead v5 (pass=-6, realized hand values)".to_string()
+        "lookahead + buffered SP race (v15: cost+24 buffer)".to_string()
     }
 
     fn generate_action(
@@ -386,6 +390,27 @@ impl Policy for TfmPolicy {
                         indices: Vec::new(),
                     };
                 }
+            }
+        }
+        // PINNED real-SP race with liquidity buffer (cost + 16): the
+        // race keeps games short (~12 gens, keeping evaluations inside
+        // the 2-minute budget) while reserving more MC for card plays.
+        {
+            let mut sp_best: Option<(i64, usize)> = None;
+            for (i, a) in actions.iter().enumerate() {
+                if let Action::StandardProject { name, cost, .. } = a {
+                    let s = score(state, player_id, a);
+                    if matches!(name, SpName::Asteroid | SpName::Aquifer | SpName::Greenery)
+                        && s > 0
+                        && state.players[player_id].mc >= cost + 24
+                        && sp_best.map_or(true, |(bs, _)| s > bs)
+                    {
+                        sp_best = Some((s, i));
+                    }
+                }
+            }
+            if let Some((_, i)) = sp_best {
+                return actions[i].clone();
             }
         }
         // 1-ply lookahead with chain-resolved pending decisions: pass is
