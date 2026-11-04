@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + SP race (cost+32) + deduped probes + probed pending (v27)".to_string()
+        "lookahead + SP race (cost+32) + pace-horizon opening scorer (v31)".to_string()
     }
 
     fn generate_action(
@@ -536,13 +536,16 @@ impl TfmPolicy {
         if offer.corp_ids.len() != 2 || offer.prelude_ids.len() != 4 {
             return None;
         }
+        // Pace-projected horizon for the opening: games end ~12-15 gens;
+        // the fixed v3-era HORIZON=15 overvalued long-game production.
+        let opening_h = remaining_horizon(state.generation).clamp(8.0, 15.0);
         // Corporations: start MC + effects + actions + start_production.
         let mut corp_score = Vec::with_capacity(2);
         let mut corp_start_mc = Vec::with_capacity(2);
         for &cid in &offer.corp_ids {
             let d = corporation_data(cid)?;
             let mut s = jint(d, "start_mc").unwrap_or(0) as f64;
-            s += eff_sum!(d, "effects", HORIZON);
+            s += eff_sum!(d, "effects", opening_h);
             if let Some(acts) = jarray(d, "actions") {
                 for a in acts {
                     let ty = jstr(a, "type").unwrap_or("");
@@ -558,7 +561,7 @@ impl TfmPolicy {
             }
             if let Some(sp) = jobj(d, "start_production") {
                 for (k, v) in sp.iter() {
-                    s += HORIZON * prod_unit_value(k) * v.as_f64().unwrap_or(0.0);
+                    s += opening_h * prod_unit_value(k) * v.as_f64().unwrap_or(0.0);
                 }
             }
             corp_score.push(s);
@@ -570,7 +573,7 @@ impl TfmPolicy {
         for &pid in &offer.prelude_ids {
             let d = prelude_data(pid)?;
             let mut s = jint(d, "vp").unwrap_or(0) as f64 * 5.0;
-            s += eff_sum!(d, "immediate_effects", HORIZON);
+            s += eff_sum!(d, "immediate_effects", opening_h);
             pre_upfront.push(prelude_upfront_mc(pid));
             pre_score.push(s);
         }
@@ -578,7 +581,7 @@ impl TfmPolicy {
         let card_delta: Vec<f64> = offer
             .card_ids
             .iter()
-            .map(|&id| card_hold_value(id, HORIZON) - 3.0)
+            .map(|&id| card_hold_value(id, opening_h) - 3.0)
             .collect();
         // Enumerate (corp, pair) combos; pick the best total.
         let mut best: Option<(f64, usize, (usize, usize), Vec<usize>)> = None;
