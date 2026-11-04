@@ -1,13 +1,11 @@
-//! CANDIDATE policy — greedy priority + terraform guards + opening scorer.
+//! CANDIDATE policy — greedy priority + terraform guards + opening scorer
+//! + draft scoring.
 //!
-//! Experiment 3: replace the uniform-random opening choice (over the
-//! joint corp / prelude-pair / kept-cards space) with an MC-equivalent
-//! heuristic score: corp (start MC + effects), prelude pair (immediate
-//! effects minus upfront MC cost), keeps (card value minus the 3 MC
-//! keep price, constrained by the per-pair budget). Mid-game behavior
-//! is unchanged from the incumbent (greedy priority + terraform
-//! guards). Falls back to the old uniform sampling when the offer does
-//! not have the expected shape.
+//! Experiment 4: score the research-draft prompts (champion behavior
+//! left them random). Each draft round picks the highest-value offered
+//! card; unpurchased-worthy cards are bought in one multi-select
+//! (3 MC each, same value-minus-price rule as opening keeps). Mid-game
+//! behavior unchanged from the incumbent.
 
 use tfm_engine_rs::actions::{Action, SpName};
 use tfm_engine_rs::agents::{opening_choices, prelude_upfront_mc, PAIRS};
@@ -63,9 +61,74 @@ fn gain_value(res: &str) -> f64 {
     }
 }
 
+/// Score a single card/corp/prelude effect dict.
+fn effect_value_of(ty: &str, amt: f64, res: &str) -> f64 {
+    match ty {
+        "prod" => HORIZON * prod_unit_value(res),
+        "any_prod" => 20.0,
+        "gain_resource" => amt * gain_value(res),
+        "place_ocean" => 20.0,
+        "raise_temperature" | "raise_oxygen" => 14.0,
+        "place_greenery" => 20.0,
+        "place_city" => 12.0,
+        "place_capital" | "place_tile" => 14.0,
+        "draw_cards" => 3.2 * amt,
+        "gain_tr" => 20.0 * amt,
+        "card_cost_discount" | "rebate" => amt.abs() * 8.0,
+        "next_card_discount" => amt.abs() * 6.0,
+        "rebate_on_cost_threshold" => amt.abs() * 8.0,
+        "exchange_rate" | "titanium_exchange_rate_bonus" => 15.0,
+        "wild_tag_effect" | "reveal_until_tagged_cards" => 8.0,
+        "play_card_ignore_global_requirements" => 20.0,
+        "select_and_play_prelude" | "increase_lowest_production" => 20.0,
+        "fund_award" => 12.0,
+        "unmi_action" => 10.0,
+        "on_earth_tag_draw_card" | "on_event_play_gain_mc" => 15.0,
+        "on_non_negative_vp_card_gain_mc" => 20.0,
+        "on_city_placed_increase_mc_prod" => 30.0,
+        "on_jovian_tag_increase_mc_prod" => 12.0,
+        "on_city_place_gain_mc" | "mineral_bonus_to_steel_production" => 8.0,
+        "greenery_plant_cost" | "heat_as_mc" | "global_requirement_modifier"
+        | "power_card_and_sp_discount" | "earth_card_discount"
+        | "science_card_discount" | "building_card_discount" => 8.0,
+        _ => 5.0,
+    }
+}
+
+/// Sum effect values over one JSON blob's effect list ($key).
+macro_rules! eff_sum {
+    ($data:expr, $key:expr) => {{
+        let mut s = 0.0f64;
+        if let Some(effs) = jarray($data, $key) {
+            for e in effs {
+                let ty = jstr(e, "type").unwrap_or("");
+                let amt = jint(e, "amount").unwrap_or(0) as f64;
+                let res = jstr(e, "resource").unwrap_or("");
+                s += effect_value_of(ty, amt, res);
+            }
+        }
+        s
+    }};
+}
+
+/// How much holding this card is worth (MC-equivalents), before any
+/// price. Used for opening keeps and draft picks/purchases.
+fn card_hold_value(card_id: u32) -> f64 {
+    let Some(d) = card_data(card_id) else { return 0.0 };
+    let mut v = jint(d, "vp").unwrap_or(0) as f64 * 15.0;
+    v += eff_sum!(d, "immediate_effects");
+    if jstr(d, "type") == Some("active") {
+        v += 6.0;
+    }
+    if let Some(acts) = jarray(d, "card_actions") {
+        v += acts.len() as f64 * 3.0;
+    }
+    v
+}
+
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy + terraform guards + opening scorer (corp/preludes/keeps by MC-equivalent value)".to_string()
+        "greedy + terraform guards + opening scorer + draft scoring (value model)".to_string()
     }
 
     fn generate_action(
@@ -96,6 +159,47 @@ impl Policy for TfmPolicy {
                     return offered;
                 }
                 return choices[self.rng.choose_index(choices.len())].clone();
+            }
+        }
+        // Research draft: pick the highest-value offered card.
+        for action in actions {
+            if let Action::SelectOption { kind, index } = action {
+                if kind == "research_pick" {
+                    if let Some(offer) = state.current_offer.as_ref() {
+                        if offer.card_ids.len() == actions.len() {
+                            let mut best_i = *index;
+                            let mut best_v = card_hold_value(offer.card_ids[*index]);
+                            for i in 0..offer.card_ids.len() {
+                                let v = card_hold_value(offer.card_ids[i]);
+                                if v > best_v {
+                                    best_v = v;
+                                    best_i = i;
+                                }
+                            }
+                            return Action::SelectOption {
+                                kind: kind.clone(),
+                                index: best_i,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        // Research purchase: buy all drafted cards worth more than the
+        // flat 3 MC price (the engine skips unaffordable buys silently).
+        for action in actions {
+            if let Action::MultiSelectOption { kind, .. } = action {
+                if kind == "research_purchase" {
+                    if let Some(offer) = state.current_offer.as_ref() {
+                        let indices: Vec<usize> = (0..offer.card_ids.len())
+                            .filter(|&i| card_hold_value(offer.card_ids[i]) - 3.0 > 0.0)
+                            .collect();
+                        return Action::MultiSelectOption {
+                            kind: kind.clone(),
+                            indices,
+                        };
+                    }
+                }
             }
         }
         // Greedy argmax with random tie-break (mid-game: unchanged from
@@ -133,57 +237,13 @@ impl TfmPolicy {
         if offer.corp_ids.len() != 2 || offer.prelude_ids.len() != 4 {
             return None;
         }
-        // One generic score for every effect list found in a JSON blob.
-        let eff_sum = |data: &_, key: &str| -> f64 {
-            let mut s = 0.0;
-            if let Some(effs) = jarray(data, key) {
-                for e in effs {
-                    let ty = jstr(e, "type").unwrap_or("");
-                    let amt = jint(e, "amount").unwrap_or(0) as f64;
-                    let res = jstr(e, "resource").unwrap_or("");
-                    s += match ty {
-                        "prod" => HORIZON * prod_unit_value(res),
-                        "any_prod" => 20.0,
-                        "gain_resource" => amt * gain_value(res),
-                        "place_ocean" => 20.0,
-                        "raise_temperature" | "raise_oxygen" => 14.0,
-                        "place_greenery" => 20.0,
-                        "place_city" => 12.0,
-                        "place_capital" | "place_tile" => 14.0,
-                        "draw_cards" => 3.2 * amt,
-                        "gain_tr" => 20.0 * amt,
-                        "card_cost_discount" | "rebate" => amt.abs() * 8.0,
-                        "next_card_discount" => amt.abs() * 6.0,
-                        "rebate_on_cost_threshold" => amt.abs() * 8.0,
-                        "exchange_rate" | "titanium_exchange_rate_bonus" => 15.0,
-                        "wild_tag_effect" | "reveal_until_tagged_cards" => 8.0,
-                        "play_card_ignore_global_requirements" => 20.0,
-                        "select_and_play_prelude" | "increase_lowest_production" => 20.0,
-                        "fund_award" => 12.0,
-                        "unmi_action" => 10.0,
-                        "place_city_act" => 8.0,
-                        "on_earth_tag_draw_card" | "on_event_play_gain_mc" => 15.0,
-                        "on_non_negative_vp_card_gain_mc" => 20.0,
-                        "on_city_placed_increase_mc_prod" => 30.0,
-                        "on_jovian_tag_increase_mc_prod" => 12.0,
-                        "on_city_place_gain_mc" | "mineral_bonus_to_steel_production" => 8.0,
-                        "greenery_plant_cost" | "heat_as_mc" | "global_requirement_modifier"
-                        | "power_card_and_sp_discount" | "earth_card_discount"
-                        | "science_card_discount" | "building_card_discount" => 8.0,
-                        _ => 5.0,
-                    };
-                }
-            }
-            s
-        };
-
         // Corporations: start MC + effects + actions + start_production.
         let mut corp_score = Vec::with_capacity(2);
         let mut corp_start_mc = Vec::with_capacity(2);
         for &cid in &offer.corp_ids {
             let d = corporation_data(cid)?;
             let mut s = jint(d, "start_mc").unwrap_or(0) as f64;
-            s += eff_sum(d, "effects");
+            s += eff_sum!(d, "effects");
             if let Some(acts) = jarray(d, "actions") {
                 for a in acts {
                     let ty = jstr(a, "type").unwrap_or("");
@@ -211,24 +271,16 @@ impl TfmPolicy {
         for &pid in &offer.prelude_ids {
             let d = prelude_data(pid)?;
             let mut s = jint(d, "vp").unwrap_or(0) as f64 * 5.0;
-            s += eff_sum(d, "immediate_effects");
+            s += eff_sum!(d, "immediate_effects");
             pre_upfront.push(prelude_upfront_mc(pid));
             pre_score.push(s);
         }
         // Cards: value of holding each (kept at a flat 3 MC).
-        let mut card_delta = Vec::with_capacity(offer.card_ids.len());
-        for &card_id in &offer.card_ids {
-            let d = card_data(card_id)?;
-            let mut v = jint(d, "vp").unwrap_or(0) as f64 * 15.0;
-            v += eff_sum(d, "immediate_effects");
-            if jstr(d, "type") == Some("active") {
-                v += 6.0;
-            }
-            if let Some(acts) = jarray(d, "card_actions") {
-                v += acts.len() as f64 * 3.0;
-            }
-            card_delta.push(v - 3.0);
-        }
+        let card_delta: Vec<f64> = offer
+            .card_ids
+            .iter()
+            .map(|&id| card_hold_value(id) - 3.0)
+            .collect();
         // Enumerate (corp, pair) combos; pick the best total.
         let mut best: Option<(f64, usize, (usize, usize), Vec<usize>)> = None;
         for ci in 0..2 {
