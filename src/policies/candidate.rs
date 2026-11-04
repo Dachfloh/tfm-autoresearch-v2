@@ -210,10 +210,12 @@ fn assets_of(state: &GameState, pid: usize, horizon: f64, cache: &mut Vec<(u64, 
         + p.titanium as f64 * 3.0
         + p.microbes as f64 * 1.5
         + p.animals as f64 * 3.0
-        + p.plants as f64 * 0.35
+        + p.plants as f64 * 2.2
         + (p.energy + p.heat) as f64 * 0.6;
+    // Production phase: mc += mc_prod + tr (TR is direct MC income).
     v += horizon
         * (p.mc_prod as f64 * 1.0
+            + p.tr as f64
             + p.steel_prod as f64 * 1.6
             + p.titanium_prod as f64 * 2.2
             + p.plant_prod as f64 * 0.8
@@ -322,8 +324,11 @@ impl Policy for TfmPolicy {
             let mut best_delta = 0.0f64; // passing scores exactly 0
             let mut ties: Vec<usize> = Vec::new();
             for (i, action) in actions.iter().enumerate() {
-                if matches!(action, Action::Pass | Action::PassSecondAction) {
-                    continue; // baseline
+                if matches!(
+                    action,
+                    Action::Pass | Action::PassSecondAction | Action::SellPatents { .. }
+                ) {
+                    continue; // baseline; patent dumps are probed below
                 }
                 let mut probe = state.clone();
                 if apply_action_mut(&mut probe, player_id, action).is_err() {
