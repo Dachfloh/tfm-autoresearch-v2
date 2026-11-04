@@ -1,17 +1,22 @@
 //! CANDIDATE policy — greedy priority + terraform guards + opening scorer
 //! + draft-pick scoring + mid-game card valuation.
 //!
-//! Experiment 6: mid-game PlayCard actions are now scored with the
-//! MC-equivalent value model (VP + horizon-scaled effect value minus
-//! discounted cost), skipping junk plays entirely. Draft picks stay
-//! best-by-value, purchases stay off.
+//! Experiment 7: replace the mid-game static priority argmax with a
+//! 1-ply lookahead — every real legal action is applied to a cloned
+//! state and scored by my (VP x5 + MC-equivalent assets) minus the
+//! opponent's (weight 1.0). Passing is the 0-delta baseline: only
+//! actions with positive lookahead value are taken. Research prompts
+//! keep the exp5 behavior; other synthetic prompts fall back to the
+//! static argmax.
 
 use tfm_engine_rs::actions::{Action, SpName};
 use tfm_engine_rs::agents::{opening_choices, prelude_upfront_mc, PAIRS};
 use tfm_engine_rs::data::{card_data, corporation_data, jint, jarray, jobj, jstr, prelude_data};
+use tfm_engine_rs::outcome::player_total_vp;
 use tfm_engine_rs::payment::discounted_card_cost;
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::state::{GameState, MAX_OCEANS, MAX_OXYGEN, MAX_TEMPERATURE};
+use tfm_engine_rs::transition::apply_action_mut;
 
 use crate::Policy;
 
@@ -37,6 +42,10 @@ impl TfmPolicy {
 const HORIZON: f64 = 15.0;
 /// Generations of production income a mid-game play can expect.
 const MID_HORIZON: f64 = 7.0;
+/// Generations of production income the 1-ply lookahead value assumes.
+const LOOK_HORIZON: f64 = 6.0;
+/// Opponent weight in the (my value − opp value) lookahead objective.
+const OPP_WEIGHT: f64 = 1.0;
 
 fn prod_unit_value(res: &str) -> f64 {
     match res {
@@ -129,7 +138,7 @@ fn card_hold_value(card_id: u32, horizon: f64) -> f64 {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy + guards + opening scorer + draft picks + value-model card plays (junk-gated)".to_string()
+        "greedy + guards + opening scorer + draft picks + 1-ply lookahead (pass as 0-baseline)".to_string()
     }
 
     fn generate_action(
@@ -198,8 +207,44 @@ impl Policy for TfmPolicy {
                 }
             }
         }
-        // Greedy argmax with random tie-break (mid-game: unchanged from
-        // the incumbent).
+        // 1-ply lookahead: pass is the 0-delta baseline; every other
+        // real action is simulated on a cloned state and scored by the
+        // value model.
+        if !actions
+            .iter()
+            .any(|a| matches!(a, Action::SelectOption { .. } | Action::MultiSelectOption { .. }))
+        {
+            let base = lookahead_value(state, player_id, OPP_WEIGHT, LOOK_HORIZON);
+            let mut best_delta = 0.0f64; // passing scores exactly 0
+            let mut ties: Vec<usize> = Vec::new();
+            for (i, action) in actions.iter().enumerate() {
+                if matches!(action, Action::Pass | Action::PassSecondAction) {
+                    continue; // baseline
+                }
+                if matches!(action, Action::SellPatents { .. }) {
+                    continue; // liquidating cards for 1 MC never wins here
+                }
+                let mut probe = state.clone();
+                if apply_action_mut(&mut probe, player_id, action).is_err() {
+                    continue;
+                }
+                let v = lookahead_value(&probe, player_id, OPP_WEIGHT, LOOK_HORIZON) - base;
+                if v > best_delta + 1e-9 {
+                    best_delta = v;
+                    ties.clear();
+                    ties.push(i);
+                } else if v > 1e-9 && (v - best_delta).abs() <= 1e-9 {
+                    ties.push(i);
+                }
+            }
+            if !ties.is_empty() {
+                return actions[ties[self.rng.choose_index(ties.len())]].clone();
+            }
+            // Nothing beats passing in the lookahead.
+            return Action::Pass;
+        }
+        // Greedy argmax with random tie-break (static fallback for
+        // synthetic prompts not handled above).
         let mut best = vec![0usize];
         let mut best_score = score(state, player_id, &actions[0]);
         for (i, action) in actions.iter().enumerate().skip(1) {
@@ -324,6 +369,36 @@ impl TfmPolicy {
             pair_budgets: pair_budgets.to_vec(),
         })
     }
+}
+
+/// 1-ply lookahead objective: my VP (x5 MC) + my MC-equivalent assets
+/// minus the opponent's, with production income at a fixed horizon.
+fn lookahead_value(state: &GameState, me: usize, opp_w: f64, horizon: f64) -> f64 {
+    let oi = 1 - me;
+    5.0 * player_total_vp(state, me) as f64
+        + assets_of(state, me, horizon)
+        - opp_w * (5.0 * player_total_vp(state, oi) as f64 + assets_of(state, oi, horizon))
+}
+
+fn assets_of(state: &GameState, pid: usize, horizon: f64) -> f64 {
+    let p = state.player(pid);
+    let mut v = p.mc as f64
+        + p.steel as f64 * 2.0
+        + p.titanium as f64 * 3.0
+        + p.microbes as f64 * 1.5
+        + p.animals as f64 * 3.0
+        + p.plants as f64 * 0.35
+        + (p.energy + p.heat) as f64 * 0.6;
+    v += horizon
+        * (p.mc_prod as f64 * 1.0
+            + p.steel_prod as f64 * 1.6
+            + p.titanium_prod as f64 * 2.2
+            + p.plant_prod as f64 * 0.8
+            + (p.energy_prod + p.heat_prod) as f64 * 0.6);
+    for c in &p.available_cards {
+        v += card_hold_value(c.id, horizon) * 0.6;
+    }
+    v
 }
 
 /// Mid-game action scoring — unchanged from the incumbent.
