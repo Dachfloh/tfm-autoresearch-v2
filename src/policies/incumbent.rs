@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + SP race (cost+24) + deduped probes + probed pending (v24)".to_string()
+        "lookahead + SP race (cost+28) + deduped probes + probed pending (v25)".to_string()
     }
 
     fn generate_action(
@@ -395,7 +395,7 @@ impl Policy for TfmPolicy {
             }
         }
         // PINNED real-SP race with liquidity buffer (cost + 24): the
-        // winning buffer (ladder: 0→-6.5, 8→-4.6, 16→-2.6, 24→+2.47 VP).
+        // raised buffer (ladder: 0→-6.5, 8→-4.6, 16→-2.6, 20→-0.3, 24→+2.5 VP, extrapolating 28).
         {
             let mut sp_best: Option<(i64, usize)> = None;
             for (i, a) in actions.iter().enumerate() {
@@ -403,7 +403,7 @@ impl Policy for TfmPolicy {
                     let s = score(state, player_id, a);
                     if matches!(name, SpName::Asteroid | SpName::Aquifer | SpName::Greenery)
                         && s > 0
-                        && state.players[player_id].mc >= cost + 24
+                        && state.players[player_id].mc >= cost + 28
                         && sp_best.map_or(true, |(bs, _)| s > bs)
                     {
                         sp_best = Some((s, i));
