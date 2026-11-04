@@ -3,7 +3,7 @@
 //! Experiment 29 (cap 32) still measured 49.94%: the residual gap to
 //! v15's 51.83% traces to STATIC pending resolution (v15 probed hex
 //! placements and read +50 deltas). Experiment 30 restores probed
-//! pending decisions: the 20 highest static-scored options are probed
+//! pending decisions: the 12 highest static-scored options are probed
 //! with real lookahead values, bounded so the evaluation stays fast.
 //!
 //! Experiment 11: two calibration fixes over v4 — (a) the hand term now
@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + SP race (cost+28) + 20-option pending probes (v26)".to_string()
+        "lookahead + SP race (cost+28) + deduped probes + probed pending (v25)".to_string()
     }
 
     fn generate_action(
@@ -414,7 +414,7 @@ impl Policy for TfmPolicy {
                 return actions[i].clone();
             }
         }
-        // Pending prompts: probe the 20 options with the best static
+        // Pending prompts: probe the 12 options with the best static
         // option scores. Full probing here was worth ~1.7% winrate
         // (v15's hex placements read +50 deltas); static-only resolution
         // (v17-v23) gave it back. 12 bounded probes keep the cost low.
@@ -423,7 +423,7 @@ impl Policy for TfmPolicy {
             order.sort_by_key(|&i| {
                 std::cmp::Reverse(decision_option_score(state, player_id, &actions[i]))
             });
-            order.truncate(20);
+            order.truncate(12);
             let horizon = remaining_horizon(state.generation);
             let mut memo: Vec<(usize, u32, f64)> = Vec::new();
             let base = lookahead_value(state, player_id, 1.0, horizon, &mut memo);
