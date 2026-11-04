@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead 2-ply on top-3 + SP race (cost+32) (v32)".to_string()
+        "lookahead + SP race (cost+32) + deduped probes + probed pending (v27)".to_string()
     }
 
     fn generate_action(
@@ -478,10 +478,6 @@ impl Policy for TfmPolicy {
             }
             let mut best_delta = PASS_PENALTY; // passing scores PASS_PENALTY
             let mut ties: Vec<usize> = Vec::new();
-            // 2-ply: keep the three strongest first-ply candidates by
-            // 1-ply value, then re-score them after the opponent's best
-            // single reply (their strongest action by the same model).
-            let mut scored: Vec<(f64, usize)> = Vec::new();
             for &i in &probe_list {
                 let action = &actions[i];
                 let mut probe = state.clone();
@@ -491,69 +487,6 @@ impl Policy for TfmPolicy {
                 // Resolve queued pending decisions greedily.
                 chain_resolve(&mut probe, player_id);
                 let v = lookahead_value(&probe, player_id, 1.0, horizon, &mut memo) - base;
-                scored.push((v, i));
-            }
-            scored.sort_by(|a, b| {
-                b.0.partial_cmp(&a.0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.1.cmp(&b.1))
-            });
-            let two_ply: Vec<(f64, usize)> = scored
-                .iter()
-                .take(3)
-                .map(|&(v, i)| {
-                    let mut probe = state.clone();
-                    if apply_action_mut(&mut probe, player_id, &actions[i]).is_err() {
-                        return (v, i);
-                    }
-                    chain_resolve(&mut probe, player_id);
-                    // Opponent's best reply, from their seat.
-                    let opp = 1 - player_id;
-                    let opp_actions = legal_actions(&probe, opp, 0);
-                    let opp_base = lookahead_value(&probe, opp, 1.0, horizon, &mut memo);
-                    let mut opp_best_v = 0.0f64;
-                    let mut checked = 0usize;
-                    for oa in opp_actions.iter() {
-                        if matches!(
-                            oa,
-                            Action::Pass | Action::PassSecondAction | Action::SellPatents { .. }
-                        ) {
-                            continue;
-                        }
-                        if checked >= 12 {
-                            break;
-                        }
-                        checked += 1;
-                        let mut p2 = probe.clone();
-                        if apply_action_mut(&mut p2, opp, oa).is_err() {
-                            continue;
-                        }
-                        chain_resolve(&mut p2, opp);
-                        let dv =
-                            lookahead_value(&p2, opp, 1.0, horizon, &mut memo) - opp_base;
-                        if dv > opp_best_v {
-                            opp_best_v = dv;
-                        }
-                    }
-                    (v - opp_best_v * 0.5, i)
-                })
-                .collect();
-            let two_ply_map: std::collections::HashMap<usize, f64> = two_ply
-                .into_iter()
-                .map(|(v, i)| (i, v))
-                .collect();
-            for &i in &probe_list {
-                let action = &actions[i];
-                let mut probe = state.clone();
-                if apply_action_mut(&mut probe, player_id, action).is_err() {
-                    continue;
-                }
-                // Resolve queued pending decisions greedily.
-                chain_resolve(&mut probe, player_id);
-                let v = match two_ply_map.get(&i) {
-                    Some(&tv) => tv,
-                    None => lookahead_value(&probe, player_id, 1.0, horizon, &mut memo) - base,
-                };
                 if v > best_delta + 1e-9 {
                     best_delta = v;
                     ties.clear();
