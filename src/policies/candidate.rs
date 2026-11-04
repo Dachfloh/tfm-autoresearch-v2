@@ -1,10 +1,10 @@
 //! CANDIDATE policy — lookahead + SP race + deduped probes (v22).
 //!
-//! Experiment 28: the winning pin-24 structure (51.8% at 10k, but its
-//! evaluations ran 2:21-2:43, void) with the cheapest remaining probe
-//! waste removed: one probe per card (payment variants deduped),
-//! pending prompts static, probe list capped at 16 by static rank.
-//! Target: the +2.5 VP margin inside the 2-minute budget.
+//! Experiment 28 (v22) measured 49.87% at a 50-second evaluation —
+//! the payment-variant dedupe bought ~90 seconds of budget headroom.
+//! Experiment 29 spends part of it restoring decision quality: the
+//! probe list cap rises from 16 to 32 (near-exhaustive for typical
+//! action lists) while keeping the dedupe and static pending.
 //!
 //! Experiment 11: two calibration fixes over v4 — (a) the hand term now
 //! values card effects at the realized scale (VP 5 MC + horizon TR
@@ -48,7 +48,7 @@ const HORIZON: f64 = 15.0;
 /// Generations of production income a mid-game static fallback play expects.
 const MID_HORIZON: f64 = 7.0;
 /// Max probes per decision (cap for pathological action lists).
-const PROBE_CAP: usize = 16;
+const PROBE_CAP: usize = 32;
 /// Passing scores this much worse than doing nothing: borderline
 /// actions (negative but small) still beat passing — MC held idle is
 /// dead value; only clearly-bad actions (junk cards, hostile awards)
@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + SP race (cost+24) + deduped cap-16 probes (v22)".to_string()
+        "lookahead + SP race (cost+24) + deduped cap-32 probes (v23)".to_string()
     }
 
     fn generate_action(
