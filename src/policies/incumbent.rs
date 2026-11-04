@@ -1,10 +1,10 @@
 //! CANDIDATE policy — greedy priority + terraform guards + opening scorer
-//! + draft-pick scoring (no purchases).
+//! + draft-pick scoring + mid-game card valuation.
 //!
-//! Experiment 5: each draft round picks the highest-value offered card;
-//! drafted cards are never purchased (the empty multi-select ends the
-//! prompt immediately). Mid-game behavior unchanged from the incumbent
-//! (greedy priority + terraform guards + opening scorer).
+//! Experiment 6: mid-game PlayCard actions are now scored with the
+//! MC-equivalent value model (VP + horizon-scaled effect value minus
+//! discounted cost), skipping junk plays entirely. Draft picks stay
+//! best-by-value, purchases stay off.
 
 use tfm_engine_rs::actions::{Action, SpName};
 use tfm_engine_rs::agents::{opening_choices, prelude_upfront_mc, PAIRS};
@@ -35,6 +35,8 @@ impl TfmPolicy {
 
 /// Generations of production income the opening stage can expect.
 const HORIZON: f64 = 15.0;
+/// Generations of production income a mid-game play can expect.
+const MID_HORIZON: f64 = 7.0;
 
 fn prod_unit_value(res: &str) -> f64 {
     match res {
@@ -61,9 +63,9 @@ fn gain_value(res: &str) -> f64 {
 }
 
 /// Score a single card/corp/prelude effect dict.
-fn effect_value_of(ty: &str, amt: f64, res: &str) -> f64 {
+fn effect_value_of(ty: &str, amt: f64, res: &str, horizon: f64) -> f64 {
     match ty {
-        "prod" => HORIZON * prod_unit_value(res),
+        "prod" => horizon * prod_unit_value(res),
         "any_prod" => 20.0,
         "gain_resource" => amt * gain_value(res),
         "place_ocean" => 20.0,
@@ -96,14 +98,14 @@ fn effect_value_of(ty: &str, amt: f64, res: &str) -> f64 {
 
 /// Sum effect values over one JSON blob's effect list ($key).
 macro_rules! eff_sum {
-    ($data:expr, $key:expr) => {{
+    ($data:expr, $key:expr, $horizon:expr) => {{
         let mut s = 0.0f64;
         if let Some(effs) = jarray($data, $key) {
             for e in effs {
                 let ty = jstr(e, "type").unwrap_or("");
                 let amt = jint(e, "amount").unwrap_or(0) as f64;
                 let res = jstr(e, "resource").unwrap_or("");
-                s += effect_value_of(ty, amt, res);
+                s += effect_value_of(ty, amt, res, $horizon);
             }
         }
         s
@@ -112,10 +114,10 @@ macro_rules! eff_sum {
 
 /// How much holding this card is worth (MC-equivalents), before any
 /// price. Used for opening keeps and draft picks.
-fn card_hold_value(card_id: u32) -> f64 {
+fn card_hold_value(card_id: u32, horizon: f64) -> f64 {
     let Some(d) = card_data(card_id) else { return 0.0 };
     let mut v = jint(d, "vp").unwrap_or(0) as f64 * 15.0;
-    v += eff_sum!(d, "immediate_effects");
+    v += eff_sum!(d, "immediate_effects", horizon);
     if jstr(d, "type") == Some("active") {
         v += 6.0;
     }
@@ -127,7 +129,7 @@ fn card_hold_value(card_id: u32) -> f64 {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy + terraform guards + opening scorer + draft-pick by value (no purchases)".to_string()
+        "greedy + guards + opening scorer + draft picks + value-model card plays (junk-gated)".to_string()
     }
 
     fn generate_action(
@@ -167,9 +169,9 @@ impl Policy for TfmPolicy {
                     if let Some(offer) = state.current_offer.as_ref() {
                         if offer.card_ids.len() == actions.len() {
                             let mut best_i = *index;
-                            let mut best_v = card_hold_value(offer.card_ids[*index]);
+                            let mut best_v = card_hold_value(offer.card_ids[*index], HORIZON);
                             for i in 0..offer.card_ids.len() {
-                                let v = card_hold_value(offer.card_ids[i]);
+                                let v = card_hold_value(offer.card_ids[i], HORIZON);
                                 if v > best_v {
                                     best_v = v;
                                     best_i = i;
@@ -237,7 +239,7 @@ impl TfmPolicy {
         for &cid in &offer.corp_ids {
             let d = corporation_data(cid)?;
             let mut s = jint(d, "start_mc").unwrap_or(0) as f64;
-            s += eff_sum!(d, "effects");
+            s += eff_sum!(d, "effects", HORIZON);
             if let Some(acts) = jarray(d, "actions") {
                 for a in acts {
                     let ty = jstr(a, "type").unwrap_or("");
@@ -265,7 +267,7 @@ impl TfmPolicy {
         for &pid in &offer.prelude_ids {
             let d = prelude_data(pid)?;
             let mut s = jint(d, "vp").unwrap_or(0) as f64 * 5.0;
-            s += eff_sum!(d, "immediate_effects");
+            s += eff_sum!(d, "immediate_effects", HORIZON);
             pre_upfront.push(prelude_upfront_mc(pid));
             pre_score.push(s);
         }
@@ -273,7 +275,7 @@ impl TfmPolicy {
         let card_delta: Vec<f64> = offer
             .card_ids
             .iter()
-            .map(|&id| card_hold_value(id) - 3.0)
+            .map(|&id| card_hold_value(id, HORIZON) - 3.0)
             .collect();
         // Enumerate (corp, pair) combos; pick the best total.
         let mut best: Option<(f64, usize, (usize, usize), Vec<usize>)> = None;
@@ -357,17 +359,22 @@ fn score(state: &GameState, player_id: usize, action: &Action) -> i64 {
         Action::PerformCardAction { .. } => 700,
         Action::PerformCorporationAction { .. } => 700,
         Action::PlayCard { card_id, .. } => {
-            let vp = card_data(*card_id)
-                .and_then(|d| jint(d, "vp"))
-                .unwrap_or(0) as i64;
+            // Value model: VP + horizon-scaled effects vs. discounted
+            // cost; junk plays (worth less than ~their liquidation
+            // value) are skipped — cash flows to real actions instead.
             let tags: Vec<String> = card_data(*card_id)
                 .and_then(|d| {
                     jarray(d, "tags")
                         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                 })
                 .unwrap_or_default();
-            let cost = discounted_card_cost(card_cost(*card_id), player, &tags) as i64;
-            100 + vp * 50 - cost
+            let cost = discounted_card_cost(card_cost(*card_id), player, &tags) as f64;
+            let value = card_hold_value(*card_id, MID_HORIZON) - cost;
+            if value < 6.0 {
+                -5
+            } else {
+                200 + (value * 20.0) as i64
+            }
         }
         // Pending-decision prompts must be resolved to keep the game moving.
         Action::CompletePlayerDecision { .. } => 600,
