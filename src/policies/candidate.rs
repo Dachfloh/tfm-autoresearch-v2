@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + SP race (cost+32) + deduped probes + probed pending (v27)".to_string()
+        "cheap 2-ply (top-3 vs 5 replies) + SP race (cost+32) (v33)".to_string()
     }
 
     fn generate_action(
@@ -478,6 +478,10 @@ impl Policy for TfmPolicy {
             }
             let mut best_delta = PASS_PENALTY; // passing scores PASS_PENALTY
             let mut ties: Vec<usize> = Vec::new();
+            // 2-ply (cheap): the three strongest 1-ply candidates are
+            // re-scored against the opponent's best of only 5 reply
+            // checks (no chaining in replies), discounted 0.5.
+            let mut scored: Vec<(f64, usize)> = Vec::new();
             for &i in &probe_list {
                 let action = &actions[i];
                 let mut probe = state.clone();
@@ -487,6 +491,63 @@ impl Policy for TfmPolicy {
                 // Resolve queued pending decisions greedily.
                 chain_resolve(&mut probe, player_id);
                 let v = lookahead_value(&probe, player_id, 1.0, horizon, &mut memo) - base;
+                scored.push((v, i));
+            }
+            scored.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            let top3: Vec<usize> = scored.iter().take(3).map(|&(_, i)| i).collect();
+            let two_ply_map: std::collections::HashMap<usize, f64> = scored
+                .iter()
+                .take(3)
+                .filter_map(|&(v, i)| {
+                    let mut probe = state.clone();
+                    if apply_action_mut(&mut probe, player_id, &actions[i]).is_err() {
+                        return None;
+                    }
+                    chain_resolve(&mut probe, player_id);
+                    let opp = 1 - player_id;
+                    let opp_actions = legal_actions(&probe, opp, 0);
+                    let opp_base = lookahead_value(&probe, opp, 1.0, horizon, &mut memo);
+                    let mut opp_best_v = 0.0f64;
+                    let mut checked = 0usize;
+                    for oa in opp_actions.iter() {
+                        if checked >= 5 {
+                            break;
+                        }
+                        if matches!(
+                            oa,
+                            Action::Pass | Action::PassSecondAction | Action::SellPatents { .. }
+                        ) {
+                            continue;
+                        }
+                        checked += 1;
+                        let mut p2 = probe.clone();
+                        if apply_action_mut(&mut p2, opp, oa).is_err() {
+                            continue;
+                        }
+                        let dv = lookahead_value(&p2, opp, 1.0, horizon, &mut memo) - opp_base;
+                        if dv > opp_best_v {
+                            opp_best_v = dv;
+                        }
+                    }
+                    Some((i, v - opp_best_v * 0.5))
+                })
+                .collect();
+            for &i in &probe_list {
+                let action = &actions[i];
+                let mut probe = state.clone();
+                if apply_action_mut(&mut probe, player_id, action).is_err() {
+                    continue;
+                }
+                // Resolve queued pending decisions greedily.
+                chain_resolve(&mut probe, player_id);
+                let v = match two_ply_map.get(&i) {
+                    Some(&tv) => tv,
+                    None => lookahead_value(&probe, player_id, 1.0, horizon, &mut memo) - base,
+                };
                 if v > best_delta + 1e-9 {
                     best_delta = v;
                     ties.clear();
