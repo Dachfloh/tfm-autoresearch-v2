@@ -1,17 +1,24 @@
-//! CANDIDATE policy — greedy priority + terraform guards + opening scorer
-//! + draft-pick scoring + mid-game card valuation.
+//! CANDIDATE policy — 1-ply lookahead mid-game engine (v4).
 //!
-//! Experiment 6: mid-game PlayCard actions are now scored with the
-//! MC-equivalent value model (VP + horizon-scaled effect value minus
-//! discounted cost), skipping junk plays entirely. Draft picks stay
-//! best-by-value, purchases stay off.
+//! Experiment 10: every real mid-game action is probed on a cloned
+//! state; queued pending decisions (tile placements, target choices)
+//! triggered by the probe are chain-resolved greedily inside the probe
+//! so multi-step actions (aquifers, tile cards) are valued correctly.
+//! Value model is consistent: one dynamic horizon (14 − generation),
+//! VP = 5 MC, TR income counted (production adds TR to MC), plants at
+//! greenery value. Passing is the 0-delta baseline. Research prompts
+//! keep exp5 behavior; other synthetic prompts fall back to the static
+//! argmax of earlier experiments.
 
 use tfm_engine_rs::actions::{Action, SpName};
 use tfm_engine_rs::agents::{opening_choices, prelude_upfront_mc, PAIRS};
 use tfm_engine_rs::data::{card_data, corporation_data, jint, jarray, jobj, jstr, prelude_data};
+use tfm_engine_rs::outcome::player_total_vp;
 use tfm_engine_rs::payment::discounted_card_cost;
 use tfm_engine_rs::rng::PythonRng;
-use tfm_engine_rs::state::{GameState, MAX_OCEANS, MAX_OXYGEN, MAX_TEMPERATURE};
+use tfm_engine_rs::rules::{card_requirement_failure_reason, legal_actions};
+use tfm_engine_rs::state::{Card, GameState, MAX_OCEANS, MAX_OXYGEN, MAX_TEMPERATURE};
+use tfm_engine_rs::transition::apply_action_mut;
 
 use crate::Policy;
 
@@ -30,13 +37,15 @@ impl TfmPolicy {
 }
 
 // ---------------------------------------------------------------------
-// MC-equivalent value model (1 VP ~= 5 MC).
+// MC-equivalent value model (1 VP = 5 MC).
 // ---------------------------------------------------------------------
 
 /// Generations of production income the opening stage can expect.
 const HORIZON: f64 = 15.0;
-/// Generations of production income a mid-game play can expect.
+/// Generations of production income a mid-game static fallback play expects.
 const MID_HORIZON: f64 = 7.0;
+/// Max probes per decision (cap for pathological action lists).
+const PROBE_CAP: usize = 48;
 
 fn prod_unit_value(res: &str) -> f64 {
     match res {
@@ -56,10 +65,20 @@ fn gain_value(res: &str) -> f64 {
         "titanium" => 3.0,
         "plants" => 0.7,
         "energy" | "heat" => 0.6,
-        "microbes" | "animals" => 1.5,
+        "microbes" | "microbe" => 1.5,
+        "animals" | "animal" => 3.0,
         "science" => 2.0,
+        "floater" => 0.8,
+        "fighter" => 1.0,
+        "data" => 1.0,
         _ => 1.0,
     }
+}
+
+/// Dynamic horizon for the lookahead: income expected for the rest of
+/// the game (games end around generation 12-14).
+fn remaining_horizon(generation: i32) -> f64 {
+    (14.0 - generation as f64).max(2.0)
 }
 
 /// Score a single card/corp/prelude effect dict.
@@ -113,7 +132,7 @@ macro_rules! eff_sum {
 }
 
 /// How much holding this card is worth (MC-equivalents), before any
-/// price. Used for opening keeps and draft picks.
+/// price. Used for opening keeps and draft picks (HORIZON scale).
 fn card_hold_value(card_id: u32, horizon: f64) -> f64 {
     let Some(d) = card_data(card_id) else { return 0.0 };
     let mut v = jint(d, "vp").unwrap_or(0) as f64 * 15.0;
@@ -127,9 +146,175 @@ fn card_hold_value(card_id: u32, horizon: f64) -> f64 {
     v
 }
 
+/// MC worth of resources hosted on one card.
+fn hosted_value(card: &Card) -> f64 {
+    let mut v = 0.0;
+    for (res, amount) in &card.resources {
+        v += (*amount as f64) * gain_value(res);
+    }
+    v
+}
+
+// ---------------------------------------------------------------------
+// 1-ply lookahead value model.
+// ---------------------------------------------------------------------
+
+/// Net play value of one hand card (discounted for the cost still to
+/// be paid; blocked-by-requirement cards are further discounted).
+fn hand_card_net(state: &GameState, pid: usize, card: &Card, horizon: f64) -> f64 {
+    let Some(d) = card_data(card.id) else { return 0.25 };
+    let cost = discounted_card_cost(card.cost, state.player(pid), &card.tags) as f64;
+    let mut raw = jint(d, "vp").unwrap_or(0) as f64 * 5.0;
+    raw += eff_sum!(d, "immediate_effects", horizon);
+    raw += hosted_value(card);
+    if jstr(d, "type") == Some("active") {
+        raw += 4.0;
+    }
+    raw += card.card_actions.len() as f64 * 2.0;
+    let blocked = card_requirement_failure_reason(state, pid, d).is_some();
+    let net = (raw - 0.9 * cost) * if blocked { 0.4 } else { 1.0 };
+    net.max(0.25)
+}
+
+/// Value of a hand; memoized per (player, card) inside one decision.
+fn hand_sum(
+    state: &GameState,
+    pid: usize,
+    horizon: f64,
+    memo: &mut Vec<(usize, u32, f64)>,
+) -> f64 {
+    let mut total = 0.0;
+    for c in &state.player(pid).available_cards {
+        let key = (pid, c.id);
+        if let Some(&(_, _, v)) = memo.iter().find(|(p, id, _)| *p == pid && *id == c.id) {
+            total += v;
+        } else {
+            let v = 0.5 * hand_card_net(state, pid, c, horizon);
+            memo.push((pid, c.id, v));
+            total += v;
+        }
+    }
+    total
+}
+
+fn assets_of(state: &GameState, pid: usize, horizon: f64, memo: &mut Vec<(usize, u32, f64)>) -> f64 {
+    let p = state.player(pid);
+    let mut v = p.mc as f64
+        + p.steel as f64 * 2.0
+        + p.titanium as f64 * 3.0
+        + p.microbes as f64 * 1.5
+        + p.animals as f64 * 3.0
+        + p.plants as f64 * 2.2
+        + (p.energy + p.heat) as f64 * 0.6;
+    // Production phase: mc += mc_prod + tr (TR is direct MC income).
+    v += horizon
+        * (p.mc_prod as f64 * 1.0
+            + p.tr as f64
+            + p.steel_prod as f64 * 1.6
+            + p.titanium_prod as f64 * 2.2
+            + p.plant_prod as f64 * 0.8
+            + (p.energy_prod + p.heat_prod) as f64 * 0.6);
+    for c in &p.played_cards {
+        v += hosted_value(c);
+    }
+    v += hand_sum(state, pid, horizon, memo);
+    v
+}
+
+/// Lookahead objective: my VP (×5 MC) + assets − the opponent's (×1.0).
+fn lookahead_value(
+    state: &GameState,
+    me: usize,
+    opp_w: f64,
+    horizon: f64,
+    memo: &mut Vec<(usize, u32, f64)>,
+) -> f64 {
+    let oi = 1 - me;
+    5.0 * player_total_vp(state, me) as f64
+        + assets_of(state, me, horizon, memo)
+        - opp_w * (5.0 * player_total_vp(state, oi) as f64 + assets_of(state, oi, horizon, memo))
+}
+
+/// Resolve queued pending decisions greedily inside a probe (best
+/// static option), simulating what the next decisions will do.
+fn chain_resolve(probe: &mut GameState, pid: usize) {
+    for _ in 0..8 {
+        if probe.players[pid].pending_player_decision.is_none() {
+            return;
+        }
+        let opts = legal_actions(probe, pid, 0);
+        if opts.is_empty()
+            || !matches!(opts[0], Action::CompletePlayerDecision { .. } | Action::FinalGreeneryPlacement)
+        {
+            return;
+        }
+        let mut best_i = 0usize;
+        let mut best_s = i64::MIN;
+        for (i, o) in opts.iter().enumerate() {
+            let s = decision_option_score(probe, pid, o);
+            if s > best_s {
+                best_s = s;
+                best_i = i;
+            }
+        }
+        let action = opts[best_i].clone();
+        if apply_action_mut(probe, pid, &action).is_err() {
+            return;
+        }
+    }
+}
+
+/// Static score for one pending-decision option inside a probe chain.
+fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 {
+    match action {
+        Action::CompletePlayerDecision { decision, value, .. } => {
+            match decision.as_str() {
+                // Tile placement: score the hex by neighborhood value.
+                "tile_placement" => {
+                    let Some(pair) = value.pair_key() else { return 0 };
+                    let (col, row) = (pair.0 as i32, pair.1 as i32);
+                    let mut s = 0i64;
+                    for n in state.board.neighbors(col, row) {
+                        match n.kind {
+                            tfm_engine_rs::state::HexKind::City => s += 4,
+                            tfm_engine_rs::state::HexKind::Greenery => s += 3,
+                            tfm_engine_rs::state::HexKind::Ocean => s += 1,
+                            _ => {}
+                        }
+                        if n.owner == Some(pid) {
+                            s += 2;
+                        }
+                        // Placement bonuses (steel/titanium/plant/card).
+                        s += match n.placement_bonus.len() {
+                            1 => 2,
+                            _ => n.placement_bonus.len() as i64,
+                        };
+                    }
+                    s
+                }
+                // Target choices: hitting the opponent is worth a lot;
+                // self-targeting is usually a bug-style choice.
+                "player_target" | "virus_target" | "hired_raiders_choice"
+                | "sabotage_choice" | "large_convoy_target" | "ghg_producing_bacteria"
+                | "nitrite_reducing_bacteria" | "extreme_cold_fungus_target"
+                | "local_heat_trapping_target" => {
+                    if let Some(t) = value.repr().parse::<i64>().ok() {
+                        if t as usize != pid { 10 } else { -30 }
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            }
+        }
+        Action::FinalGreeneryPlacement => 5,
+        _ => 0,
+    }
+}
+
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy + guards + opening scorer + draft picks + value-model card plays (junk-gated)".to_string()
+        "greedy + guards + opening + draft picks + 1-ply lookahead v4 (chain-resolved)".to_string()
     }
 
     fn generate_action(
@@ -198,8 +383,57 @@ impl Policy for TfmPolicy {
                 }
             }
         }
-        // Greedy argmax with random tie-break (mid-game: unchanged from
-        // the incumbent).
+        // 1-ply lookahead with chain-resolved pending decisions: pass is
+        // the 0-delta baseline; only actions with positive value win.
+        if !actions
+            .iter()
+            .any(|a| matches!(a, Action::SelectOption { .. } | Action::MultiSelectOption { .. }))
+        {
+            let horizon = remaining_horizon(state.generation);
+            let mut memo: Vec<(usize, u32, f64)> = Vec::new();
+            let base = lookahead_value(state, player_id, 1.0, horizon, &mut memo);
+            // Candidates to probe (skip pass variants); cap list length.
+            let mut probe_list: Vec<usize> = Vec::new();
+            for (i, action) in actions.iter().enumerate() {
+                if matches!(
+                    action,
+                    Action::Pass | Action::PassSecondAction | Action::SellPatents { .. }
+                ) {
+                    continue;
+                }
+                probe_list.push(i);
+            }
+            if probe_list.len() > PROBE_CAP {
+                probe_list.sort_by_key(|&i| std::cmp::Reverse(score(state, player_id, &actions[i])));
+                probe_list.truncate(PROBE_CAP);
+            }
+            let mut best_delta = 0.0f64; // passing scores exactly 0
+            let mut ties: Vec<usize> = Vec::new();
+            for &i in &probe_list {
+                let action = &actions[i];
+                let mut probe = state.clone();
+                if apply_action_mut(&mut probe, player_id, action).is_err() {
+                    continue;
+                }
+                // Resolve queued pending decisions greedily.
+                chain_resolve(&mut probe, player_id);
+                let v = lookahead_value(&probe, player_id, 1.0, horizon, &mut memo) - base;
+                if v > best_delta + 1e-9 {
+                    best_delta = v;
+                    ties.clear();
+                    ties.push(i);
+                } else if v > 1e-9 && (v - best_delta).abs() <= 1e-9 {
+                    ties.push(i);
+                }
+            }
+            if !ties.is_empty() {
+                return actions[ties[self.rng.choose_index(ties.len())]].clone();
+            }
+            // Nothing beats passing in the lookahead.
+            return Action::Pass;
+        }
+        // Greedy argmax with random tie-break (static fallback for
+        // synthetic prompts not handled above).
         let mut best = vec![0usize];
         let mut best_score = score(state, player_id, &actions[0]);
         for (i, action) in actions.iter().enumerate().skip(1) {
@@ -326,7 +560,8 @@ impl TfmPolicy {
     }
 }
 
-/// Mid-game action scoring — unchanged from the incumbent.
+/// Mid-game action scoring — the static fallback (synthetic prompts)
+/// and the probe-ordering heuristic.
 fn score(state: &GameState, player_id: usize, action: &Action) -> i64 {
     let player = state.player(player_id);
     let params = &state.global_params;
@@ -368,7 +603,7 @@ fn score(state: &GameState, player_id: usize, action: &Action) -> i64 {
                         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                 })
                 .unwrap_or_default();
-            let cost = discounted_card_cost(card_cost(*card_id), player, &tags) as f64;
+            let cost = discounted_card_cost(card_cost_of(*card_id), player, &tags) as f64;
             let value = card_hold_value(*card_id, MID_HORIZON) - cost;
             if value < 6.0 {
                 -5
@@ -386,7 +621,7 @@ fn score(state: &GameState, player_id: usize, action: &Action) -> i64 {
     }
 }
 
-fn card_cost(id: u32) -> i32 {
+fn card_cost_of(id: u32) -> i32 {
     card_data(id)
         .and_then(|d| jint(d, "cost"))
         .unwrap_or(0) as i32
