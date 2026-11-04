@@ -1,4 +1,9 @@
-//! CANDIDATE policy — 1-ply lookahead mid-game engine (v5).
+//! CANDIDATE policy — lookahead + SP race (buffer 24) + trimmed probes (v17).
+//!
+//! Experiment 23: the winning buffer-24 pin (the buffer ladder measured
+//! -6.5/-4.6/-2.6/+2.5 VP margins at buffers 0/8/16/24) combined with
+//! the two probe-cost trims: pending prompts resolve statically and the
+//! mid-game probe list is capped at 16 by static rank.
 //!
 //! Experiment 11: two calibration fixes over v4 — (a) the hand term now
 //! values card effects at the realized scale (VP 5 MC + horizon TR
@@ -42,7 +47,7 @@ const HORIZON: f64 = 15.0;
 /// Generations of production income a mid-game static fallback play expects.
 const MID_HORIZON: f64 = 7.0;
 /// Max probes per decision (cap for pathological action lists).
-const PROBE_CAP: usize = 48;
+const PROBE_CAP: usize = 16;
 /// Passing scores this much worse than doing nothing: borderline
 /// actions (negative but small) still beat passing — MC held idle is
 /// dead value; only clearly-bad actions (junk cards, hostile awards)
@@ -319,7 +324,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy + guards + opening + draft picks + 1-ply lookahead v5 (pass=-6, realized hand values)".to_string()
+        "lookahead + SP race (cost+24) + probe cap 16 + static pending (v17)".to_string()
     }
 
     fn generate_action(
@@ -387,6 +392,50 @@ impl Policy for TfmPolicy {
                     };
                 }
             }
+        }
+        // PINNED real-SP race with liquidity buffer (cost + 24): the
+        // winning buffer in the ladder (48→-6.5, 8→-4.6, 16→-2.6,
+        // 24→+2.5 VP margins) while probe costs are trimmed below to
+        // keep the evaluation inside the 2-minute budget.
+        {
+            let mut sp_best: Option<(i64, usize)> = None;
+            for (i, a) in actions.iter().enumerate() {
+                if let Action::StandardProject { name, cost, .. } = a {
+                    let s = score(state, player_id, a);
+                    if matches!(name, SpName::Asteroid | SpName::Aquifer | SpName::Greenery)
+                        && s > 0
+                        && state.players[player_id].mc >= cost + 24
+                        && sp_best.map_or(true, |(bs, _)| s > bs)
+                    {
+                        sp_best = Some((s, i));
+                    }
+                }
+            }
+            if let Some((_, i)) = sp_best {
+                return actions[i].clone();
+            }
+        }
+        // Pending prompts resolve statically (probing each option is the
+        // single biggest per-decision cost).
+        if state.players[player_id].pending_player_decision.is_some() {
+            let mut best = vec![0usize];
+            let mut best_score = decision_option_score(state, player_id, &actions[0]);
+            for (i, action) in actions.iter().enumerate().skip(1) {
+                let s = decision_option_score(state, player_id, action);
+                if s > best_score {
+                    best_score = s;
+                    best.clear();
+                    best.push(i);
+                } else if s == best_score {
+                    best.push(i);
+                }
+            }
+            let idx = if best.len() == 1 {
+                best[0]
+            } else {
+                best[self.rng.choose_index(best.len())]
+            };
+            return actions[idx].clone();
         }
         // 1-ply lookahead with chain-resolved pending decisions: pass is
         // the 0-delta baseline; only actions with positive value win.
