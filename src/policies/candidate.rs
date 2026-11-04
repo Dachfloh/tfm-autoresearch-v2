@@ -1,9 +1,4 @@
-//! CANDIDATE policy — lookahead with junk-card sell-through (v21).
-//!
-//! Experiment 27: when no real action is payable (only patent dumps
-//! remain), sell the least valuable card for 1 MC instead of passing;
-//! the freed MC funds a real action one decision later, while passing
-//! with a full hand idles cash.
+//! CANDIDATE policy — 1-ply lookahead mid-game engine (v5).
 //!
 //! Experiment 11: two calibration fixes over v4 — (a) the hand term now
 //! values card effects at the realized scale (VP 5 MC + horizon TR
@@ -324,7 +319,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + junk sell-through when stuck (v21)".to_string()
+        "greedy + guards + opening + draft picks + 1-ply lookahead v5 (pass=-6, realized hand values)".to_string()
     }
 
     fn generate_action(
@@ -390,38 +385,6 @@ impl Policy for TfmPolicy {
                         kind: kind.clone(),
                         indices: Vec::new(),
                     };
-                }
-            }
-        }
-        // Liquidity kicker: when the only non-pass actions are patent
-        // dumps, sell the LEAST valuable card for its 1 MC instead of
-        // passing; the freed MC funds a real action one decision later.
-        {
-            let has_real = actions.iter().any(|a| {
-                !matches!(a, Action::Pass | Action::PassSecondAction | Action::SellPatents { .. })
-            });
-            if !has_real {
-                let player = state.players[player_id].clone();
-                let mut best: Option<(f64, usize)> = None;
-                for (i, action) in actions.iter().enumerate() {
-                    if let Action::SellPatents { card_ids, .. } = action {
-                        if let Some(c) = player
-                            .available_cards
-                            .iter()
-                            .find(|c| Some(c.id) == card_ids.first().copied())
-                        {
-                            let d = card_data(c.id);
-                            let vp = d.map(|x| jint(x, "vp").unwrap_or(0)).unwrap_or(0) as f64;
-                            let v =
-                                1.0 - 0.35 * (c.card_actions.len() as f64 + 2.0) - vp * 8.0;
-                            if best.map_or(true, |(bv, _)| v > bv) {
-                                best = Some((v, i));
-                            }
-                        }
-                    }
-                }
-                if let Some((_, i)) = best {
-                    return actions[i].clone();
                 }
             }
         }
