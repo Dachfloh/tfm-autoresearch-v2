@@ -1,17 +1,17 @@
-//! CANDIDATE policy — lookahead + buffered SP race (v12).
+//! CANDIDATE policy — lookahead + pinned terraform-SP race (v11).
 //!
-//! Experiment 17: the real terraforming standard projects are pinned
-//! above probe-scored actions only while the player holds the project
-//! cost plus an 8 MC buffer — the race keeps games at ~13 generations
-//! (avoiding 35+ generation probe-gated stalls that void evaluation
-//! budgets) while preserving card-playing liquidity.
+//! Experiment 16 (real): the real terraforming standard projects
+//! (asteroid / aquifer / greenery, maxed-parameter-guarded by their
+//! static scores) are pinned above all probe-scored actions, restoring
+//! the SP race that ends games near generation 13; probe-gated SPs let
+//! self-pairings stall to 35+ generations.
 //!
-//! Experiment 11: two calibration fixes over v4 — (a) the hand term now
-//! values card effects at the realized scale (VP 5 MC + horizon TR
-//! income), so playing a card no longer eats a double-counted hand
-//! value; (b) passing scores PASS_PENALTY = −6: borderline actions
-//! (asteroids, aquifers, marginal cards) still beat idling, matching
-//! the empirical dominance of action-heavy play in this engine.
+//! Experiment 16: the real terraforming standard projects (asteroid /
+//! aquifer / greenery, maxed-parameter-guarded) are pinned above all
+//! probe-scored actions, restoring the SP race that ends games near
+//! generation 13; probe-gated SPs had let self-pairings stall to 35+
+//! generations (evaluations voiding on the time limit). City and
+//! power-plant SPs remain in the probe path (almost always junk).
 
 use tfm_engine_rs::actions::{Action, SpName};
 use tfm_engine_rs::agents::{opening_choices, prelude_upfront_mc, PAIRS};
@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + buffered SP race (v12: SPs pinned with cost+8 buffer)".to_string()
+        "lookahead + pinned real-SP race (v11)".to_string()
     }
 
     fn generate_action(
@@ -394,18 +394,17 @@ impl Policy for TfmPolicy {
                 }
             }
         }
-        // PINNED real-SP race with liquidity buffer: asteroid/aquifer/
-        // greenery (maxed-guarded via static scores) take precedence
-        // ONLY while MC comfortably exceeds the project cost, so the
-        // race ends games early (~13 gens) without starving card plays.
+        // PINNED real-SP race: asteroid/aquifer/greenery (maxed-guarded
+        // via their static scores) always outrank probe-scored actions
+        // — restores the SP race that ends games at ~13 generations;
+        // probe-gated SPs stall self-pairings to 35+ generations.
         {
             let mut sp_best: Option<(i64, usize)> = None;
             for (i, a) in actions.iter().enumerate() {
-                if let Action::StandardProject { name, cost, .. } = a {
+                if let Action::StandardProject { name, .. } = a {
                     let s = score(state, player_id, a);
                     if matches!(name, SpName::Asteroid | SpName::Aquifer | SpName::Greenery)
                         && s > 0
-                        && state.players[player_id].mc >= cost + 8
                         && sp_best.map_or(true, |(bs, _)| s > bs)
                     {
                         sp_best = Some((s, i));
