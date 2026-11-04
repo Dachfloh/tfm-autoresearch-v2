@@ -1,15 +1,17 @@
-//! CANDIDATE policy — greedy priority heuristic with terraform guards.
+//! CANDIDATE policy — greedy priority + terraform guards + opening scorer.
 //!
-//! Experiment 2: same scored argmax as experiment 1, BUT the policy no
-//! longer wastes money on standard projects whose terraforming target
-//! is already maxed (asteroid at max temperature and aquifer at max
-//! oceans are pure 14/18 MC waste in this engine — no TR, no VP;
-//! greenery at max oxygen still yields its 1 tile VP). Opening choice
-//! stays uniform random.
+//! Experiment 3: replace the uniform-random opening choice (over the
+//! joint corp / prelude-pair / kept-cards space) with an MC-equivalent
+//! heuristic score: corp (start MC + effects), prelude pair (immediate
+//! effects minus upfront MC cost), keeps (card value minus the 3 MC
+//! keep price, constrained by the per-pair budget). Mid-game behavior
+//! is unchanged from the incumbent (greedy priority + terraform
+//! guards). Falls back to the old uniform sampling when the offer does
+//! not have the expected shape.
 
 use tfm_engine_rs::actions::{Action, SpName};
-use tfm_engine_rs::agents::opening_choices;
-use tfm_engine_rs::data::{card_data, jint};
+use tfm_engine_rs::agents::{opening_choices, prelude_upfront_mc, PAIRS};
+use tfm_engine_rs::data::{card_data, corporation_data, jint, jarray, jobj, jstr, prelude_data};
 use tfm_engine_rs::payment::discounted_card_cost;
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::state::{GameState, MAX_OCEANS, MAX_OXYGEN, MAX_TEMPERATURE};
@@ -30,7 +32,253 @@ impl TfmPolicy {
     }
 }
 
-/// Score one legal action (higher = take it first).
+// ---------------------------------------------------------------------
+// MC-equivalent value model (1 VP ~= 5 MC).
+// ---------------------------------------------------------------------
+
+/// Generations of production income the opening stage can expect.
+const HORIZON: f64 = 15.0;
+
+fn prod_unit_value(res: &str) -> f64 {
+    match res {
+        "mc_prod" => 1.0,
+        "steel_prod" => 1.6,
+        "titanium_prod" => 2.2,
+        "plant_prod" => 0.8,
+        "energy_prod" | "heat_prod" => 0.6,
+        _ => 1.0,
+    }
+}
+
+fn gain_value(res: &str) -> f64 {
+    match res {
+        "mc" => 1.0,
+        "steel" => 2.0,
+        "titanium" => 3.0,
+        "plants" => 0.7,
+        "energy" | "heat" => 0.6,
+        "microbes" | "animals" => 1.5,
+        "science" => 2.0,
+        _ => 1.0,
+    }
+}
+
+impl Policy for TfmPolicy {
+    fn description(&self) -> String {
+        "greedy + terraform guards + opening scorer (corp/preludes/keeps by MC-equivalent value)".to_string()
+    }
+
+    fn generate_action(
+        &mut self,
+        state: &mut GameState,
+        player_id: usize,
+        actions: &[Action],
+    ) -> Action {
+        if actions.is_empty() {
+            return Action::Pass;
+        }
+        // Opening prompt: single OpeningChoice describing the joint
+        // (corp, prelude pair, kept-cards) space.
+        for action in actions {
+            if let Action::OpeningChoice {
+                max_keep,
+                pair_budgets,
+                ..
+            } = action
+            {
+                let offered = action.clone();
+                if let Some(better) = Self::opening_choice(state, *max_keep, pair_budgets) {
+                    return better;
+                }
+                // Fallback (unexpected offer shape): uniform sampling.
+                let choices = opening_choices(*max_keep, pair_budgets);
+                if choices.is_empty() {
+                    return offered;
+                }
+                return choices[self.rng.choose_index(choices.len())].clone();
+            }
+        }
+        // Greedy argmax with random tie-break (mid-game: unchanged from
+        // the incumbent).
+        let mut best = vec![0usize];
+        let mut best_score = score(state, player_id, &actions[0]);
+        for (i, action) in actions.iter().enumerate().skip(1) {
+            let s = score(state, player_id, action);
+            if s > best_score {
+                best_score = s;
+                best.clear();
+                best.push(i);
+            } else if s == best_score {
+                best.push(i);
+            }
+        }
+        let idx = if best.len() == 1 {
+            best[0]
+        } else {
+            best[self.rng.choose_index(best.len())]
+        };
+        actions[idx].clone()
+    }
+}
+
+impl TfmPolicy {
+    /// Pick the highest-scoring (corp, prelude pair, keeps) triple from
+    /// the current offer; `None` when the offer shape is unexpected.
+    fn opening_choice(
+        state: &GameState,
+        max_keep: usize,
+        pair_budgets: &[usize],
+    ) -> Option<Action> {
+        let offer = state.current_offer.as_ref()?;
+        if offer.corp_ids.len() != 2 || offer.prelude_ids.len() != 4 {
+            return None;
+        }
+        // One generic score for every effect list found in a JSON blob.
+        let eff_sum = |data: &_, key: &str| -> f64 {
+            let mut s = 0.0;
+            if let Some(effs) = jarray(data, key) {
+                for e in effs {
+                    let ty = jstr(e, "type").unwrap_or("");
+                    let amt = jint(e, "amount").unwrap_or(0) as f64;
+                    let res = jstr(e, "resource").unwrap_or("");
+                    s += match ty {
+                        "prod" => HORIZON * prod_unit_value(res),
+                        "any_prod" => 20.0,
+                        "gain_resource" => amt * gain_value(res),
+                        "place_ocean" => 20.0,
+                        "raise_temperature" | "raise_oxygen" => 14.0,
+                        "place_greenery" => 20.0,
+                        "place_city" => 12.0,
+                        "place_capital" | "place_tile" => 14.0,
+                        "draw_cards" => 3.2 * amt,
+                        "gain_tr" => 20.0 * amt,
+                        "card_cost_discount" | "rebate" => amt.abs() * 8.0,
+                        "next_card_discount" => amt.abs() * 6.0,
+                        "rebate_on_cost_threshold" => amt.abs() * 8.0,
+                        "exchange_rate" | "titanium_exchange_rate_bonus" => 15.0,
+                        "wild_tag_effect" | "reveal_until_tagged_cards" => 8.0,
+                        "play_card_ignore_global_requirements" => 20.0,
+                        "select_and_play_prelude" | "increase_lowest_production" => 20.0,
+                        "fund_award" => 12.0,
+                        "unmi_action" => 10.0,
+                        "place_city_act" => 8.0,
+                        "on_earth_tag_draw_card" | "on_event_play_gain_mc" => 15.0,
+                        "on_non_negative_vp_card_gain_mc" => 20.0,
+                        "on_city_placed_increase_mc_prod" => 30.0,
+                        "on_jovian_tag_increase_mc_prod" => 12.0,
+                        "on_city_place_gain_mc" | "mineral_bonus_to_steel_production" => 8.0,
+                        "greenery_plant_cost" | "heat_as_mc" | "global_requirement_modifier"
+                        | "power_card_and_sp_discount" | "earth_card_discount"
+                        | "science_card_discount" | "building_card_discount" => 8.0,
+                        _ => 5.0,
+                    };
+                }
+            }
+            s
+        };
+
+        // Corporations: start MC + effects + actions + start_production.
+        let mut corp_score = Vec::with_capacity(2);
+        let mut corp_start_mc = Vec::with_capacity(2);
+        for &cid in &offer.corp_ids {
+            let d = corporation_data(cid)?;
+            let mut s = jint(d, "start_mc").unwrap_or(0) as f64;
+            s += eff_sum(d, "effects");
+            if let Some(acts) = jarray(d, "actions") {
+                for a in acts {
+                    let ty = jstr(a, "type").unwrap_or("");
+                    s += match ty {
+                        "select_and_play_prelude" | "increase_lowest_production" => 20.0,
+                        "fund_award" => 12.0,
+                        "unmi_action" => 10.0,
+                        "place_city" => 8.0,
+                        "draw_cards" => 9.0,
+                        _ => 5.0,
+                    };
+                }
+            }
+            if let Some(sp) = jobj(d, "start_production") {
+                for (k, v) in sp.iter() {
+                    s += HORIZON * prod_unit_value(k) * v.as_f64().unwrap_or(0.0);
+                }
+            }
+            corp_score.push(s);
+            corp_start_mc.push(jint(d, "start_mc").unwrap_or(0) as usize);
+        }
+        // Preludes: immediate effects + vp − upfront MC drain.
+        let mut pre_score = Vec::with_capacity(4);
+        let mut pre_upfront = Vec::with_capacity(4);
+        for &pid in &offer.prelude_ids {
+            let d = prelude_data(pid)?;
+            let mut s = jint(d, "vp").unwrap_or(0) as f64 * 5.0;
+            s += eff_sum(d, "immediate_effects");
+            pre_upfront.push(prelude_upfront_mc(pid));
+            pre_score.push(s);
+        }
+        // Cards: value of holding each (kept at a flat 3 MC).
+        let mut card_delta = Vec::with_capacity(offer.card_ids.len());
+        for &card_id in &offer.card_ids {
+            let d = card_data(card_id)?;
+            let mut v = jint(d, "vp").unwrap_or(0) as f64 * 15.0;
+            v += eff_sum(d, "immediate_effects");
+            if jstr(d, "type") == Some("active") {
+                v += 6.0;
+            }
+            if let Some(acts) = jarray(d, "card_actions") {
+                v += acts.len() as f64 * 3.0;
+            }
+            card_delta.push(v - 3.0);
+        }
+        // Enumerate (corp, pair) combos; pick the best total.
+        let mut best: Option<(f64, usize, (usize, usize), Vec<usize>)> = None;
+        for ci in 0..2 {
+            for pi in 0..PAIRS.len() {
+                let (ai, bi) = PAIRS[pi];
+                // The engine would MC-underflow on this combo: skip.
+                if corp_start_mc[ci] < pre_upfront[ai].saturating_add(pre_upfront[bi]) {
+                    continue;
+                }
+                let budget = (if pair_budgets.len() == 2 * PAIRS.len() {
+                    pair_budgets[ci * PAIRS.len() + pi]
+                } else {
+                    max_keep
+                })
+                .min(card_delta.len());
+                // Keeps: sort by delta desc, take positive up to budget.
+                let mut order: Vec<usize> = (0..card_delta.len()).collect();
+                order.sort_by(|&x, &y| {
+                    card_delta[y]
+                        .partial_cmp(&card_delta[x])
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| x.cmp(&y))
+                });
+                let mut keeps = Vec::new();
+                let mut keep_sum = 0.0;
+                for &k in &order {
+                    if keeps.len() >= budget || card_delta[k] <= 0.0 {
+                        break;
+                    }
+                    keeps.push(k);
+                    keep_sum += card_delta[k];
+                }
+                let total = corp_score[ci] + pre_score[ai] + pre_score[bi] + keep_sum;
+                if best.is_none() || total > best.as_ref().unwrap().0 {
+                    best = Some((total, ci, (ai, bi), keeps));
+                }
+            }
+        }
+        let (_, ci, (ai, bi), keeps) = best?;
+        Some(Action::OpeningChoice {
+            corp_index: ci,
+            prelude_indices: (ai, bi),
+            kept_card_indices: keeps,
+            max_keep,
+            pair_budgets: pair_budgets.to_vec(),
+        })
+    }
+}
+
+/// Mid-game action scoring — unchanged from the incumbent.
 fn score(state: &GameState, player_id: usize, action: &Action) -> i64 {
     let player = state.player(player_id);
     let params = &state.global_params;
@@ -39,10 +287,8 @@ fn score(state: &GameState, player_id: usize, action: &Action) -> i64 {
         Action::ClaimMilestone { .. } => 12_000,
         Action::FundAward { .. } => 11_000,
         Action::FinalGreeneryPlacement => 10_000,
-        // Free TR: conversions use resources already owned. Greenery keeps
-        // full value (tile VP even at max oxygen).
+        // Free-ish TR: conversions use resources already owned.
         Action::ConvertPlants { .. } => 1_200,
-        // Heat conversion is a real TR step only below max temperature.
         Action::ConvertHeat { .. } => {
             if params.temperature >= MAX_TEMPERATURE { 30 } else { 1_100 }
         }
@@ -70,7 +316,7 @@ fn score(state: &GameState, player_id: usize, action: &Action) -> i64 {
                 .unwrap_or(0) as i64;
             let tags: Vec<String> = card_data(*card_id)
                 .and_then(|d| {
-                    tfm_engine_rs::data::jarray(d, "tags")
+                    jarray(d, "tags")
                         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                 })
                 .unwrap_or_default();
@@ -91,58 +337,4 @@ fn card_cost(id: u32) -> i32 {
     card_data(id)
         .and_then(|d| jint(d, "cost"))
         .unwrap_or(0) as i32
-}
-
-impl Policy for TfmPolicy {
-    fn description(&self) -> String {
-        "greedy priority + terraform guards: never buy SPs over a maxed parameter".to_string()
-    }
-
-    fn generate_action(
-        &mut self,
-        state: &mut GameState,
-        player_id: usize,
-        actions: &[Action],
-    ) -> Action {
-        if actions.is_empty() {
-            return Action::Pass;
-        }
-        // The opening prompt carries a SINGLE OpeningChoice action that
-        // describes the whole joint (corp, prelude pair, kept-cards)
-        // space — expand it and sample uniformly (opening logic is a
-        // later experiment).
-        for action in actions {
-            if let Action::OpeningChoice {
-                max_keep,
-                pair_budgets,
-                ..
-            } = action
-            {
-                let choices = opening_choices(*max_keep, pair_budgets);
-                if choices.is_empty() {
-                    return action.clone();
-                }
-                return choices[self.rng.choose_index(choices.len())].clone();
-            }
-        }
-        // Greedy argmax with random tie-break.
-        let mut best = vec![0usize];
-        let mut best_score = score(state, player_id, &actions[0]);
-        for (i, action) in actions.iter().enumerate().skip(1) {
-            let s = score(state, player_id, action);
-            if s > best_score {
-                best_score = s;
-                best.clear();
-                best.push(i);
-            } else if s == best_score {
-                best.push(i);
-            }
-        }
-        let idx = if best.len() == 1 {
-            best[0]
-        } else {
-            best[self.rng.choose_index(best.len())]
-        };
-        actions[idx].clone()
-    }
 }
