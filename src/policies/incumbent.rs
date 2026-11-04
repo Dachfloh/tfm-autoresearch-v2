@@ -325,7 +325,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "lookahead + SP race (cost+28) + deduped probes + probed pending (v25)".to_string()
+        "lookahead + SP race (cost+32) + deduped probes + probed pending (v27)".to_string()
     }
 
     fn generate_action(
@@ -403,7 +403,7 @@ impl Policy for TfmPolicy {
                     let s = score(state, player_id, a);
                     if matches!(name, SpName::Asteroid | SpName::Aquifer | SpName::Greenery)
                         && s > 0
-                        && state.players[player_id].mc >= cost + 28
+                        && state.players[player_id].mc >= cost + 32
                         && sp_best.map_or(true, |(bs, _)| s > bs)
                     {
                         sp_best = Some((s, i));
