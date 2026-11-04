@@ -1,14 +1,11 @@
-//! CANDIDATE policy — 1-ply lookahead mid-game engine (v4).
+//! CANDIDATE policy — 1-ply lookahead mid-game engine (v5).
 //!
-//! Experiment 10: every real mid-game action is probed on a cloned
-//! state; queued pending decisions (tile placements, target choices)
-//! triggered by the probe are chain-resolved greedily inside the probe
-//! so multi-step actions (aquifers, tile cards) are valued correctly.
-//! Value model is consistent: one dynamic horizon (14 − generation),
-//! VP = 5 MC, TR income counted (production adds TR to MC), plants at
-//! greenery value. Passing is the 0-delta baseline. Research prompts
-//! keep exp5 behavior; other synthetic prompts fall back to the static
-//! argmax of earlier experiments.
+//! Experiment 11: two calibration fixes over v4 — (a) the hand term now
+//! values card effects at the realized scale (VP 5 MC + horizon TR
+//! income), so playing a card no longer eats a double-counted hand
+//! value; (b) passing scores PASS_PENALTY = −6: borderline actions
+//! (asteroids, aquifers, marginal cards) still beat idling, matching
+//! the empirical dominance of action-heavy play in this engine.
 
 use tfm_engine_rs::actions::{Action, SpName};
 use tfm_engine_rs::agents::{opening_choices, prelude_upfront_mc, PAIRS};
@@ -46,6 +43,11 @@ const HORIZON: f64 = 15.0;
 const MID_HORIZON: f64 = 7.0;
 /// Max probes per decision (cap for pathological action lists).
 const PROBE_CAP: usize = 48;
+/// Passing scores this much worse than doing nothing: borderline
+/// actions (negative but small) still beat passing — MC held idle is
+/// dead value; only clearly-bad actions (junk cards, hostile awards)
+/// stay below it and trigger a pass.
+const PASS_PENALTY: f64 = -6.0;
 
 fn prod_unit_value(res: &str) -> f64 {
     match res {
@@ -83,17 +85,20 @@ fn remaining_horizon(generation: i32) -> f64 {
 
 /// Score a single card/corp/prelude effect dict.
 fn effect_value_of(ty: &str, amt: f64, res: &str, horizon: f64) -> f64 {
+    // TR-class effects valued at their REALIZED scale: 5 MC per VP plus
+    // the TR-to-MC production income over `horizon` generations.
+    let tr_step = 5.0 + horizon;
     match ty {
         "prod" => horizon * prod_unit_value(res),
         "any_prod" => 20.0,
         "gain_resource" => amt * gain_value(res),
-        "place_ocean" => 20.0,
-        "raise_temperature" | "raise_oxygen" => 14.0,
-        "place_greenery" => 20.0,
-        "place_city" => 12.0,
-        "place_capital" | "place_tile" => 14.0,
+        "place_ocean" => tr_step,
+        "raise_temperature" | "raise_oxygen" => tr_step,
+        "place_greenery" => tr_step + 5.0,
+        "place_city" => 9.0,
+        "place_capital" | "place_tile" => 12.0,
         "draw_cards" => 3.2 * amt,
-        "gain_tr" => 20.0 * amt,
+        "gain_tr" => tr_step * amt,
         "card_cost_discount" | "rebate" => amt.abs() * 8.0,
         "next_card_discount" => amt.abs() * 6.0,
         "rebate_on_cost_threshold" => amt.abs() * 8.0,
@@ -314,7 +319,7 @@ fn decision_option_score(state: &GameState, pid: usize, action: &Action) -> i64 
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy + guards + opening + draft picks + 1-ply lookahead v4 (chain-resolved)".to_string()
+        "greedy + guards + opening + draft picks + 1-ply lookahead v5 (pass=-6, realized hand values)".to_string()
     }
 
     fn generate_action(
@@ -407,7 +412,7 @@ impl Policy for TfmPolicy {
                 probe_list.sort_by_key(|&i| std::cmp::Reverse(score(state, player_id, &actions[i])));
                 probe_list.truncate(PROBE_CAP);
             }
-            let mut best_delta = 0.0f64; // passing scores exactly 0
+            let mut best_delta = PASS_PENALTY; // passing scores PASS_PENALTY
             let mut ties: Vec<usize> = Vec::new();
             for &i in &probe_list {
                 let action = &actions[i];
@@ -422,7 +427,7 @@ impl Policy for TfmPolicy {
                     best_delta = v;
                     ties.clear();
                     ties.push(i);
-                } else if v > 1e-9 && (v - best_delta).abs() <= 1e-9 {
+                } else if v > PASS_PENALTY + 1e-9 && (v - best_delta).abs() <= 1e-9 {
                     ties.push(i);
                 }
             }
