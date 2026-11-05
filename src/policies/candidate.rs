@@ -1,4 +1,5 @@
-//! CANDIDATE policy — champion heuristics + greedy opening.
+//! CANDIDATE policy — no-pass, no-sell, resource payments, free
+//! conversions first.
 //!
 //! Ideas over the random baseline:
 //! 1. Never take `Pass`/`PassSecondAction` while any real action is legal.
@@ -7,17 +8,16 @@
 //!    sell only in the desperation pool.
 //! 3. Payment discipline: when a PlayCard is drawn, switch to the card's
 //!    best enumerated payment variant (Steel > Titanium > MC).
-//! 4. Free conversions first: `ConvertPlants` (8 plants → greenery:
+//! 4. Free conversions first (NEW): `ConvertPlants` (8 plants → greenery:
 //!    +1 TR + 1 own-greenery VP) and `ConvertHeat` (8 heat → temperature:
 //!    +1 TR) spend resources with no other sink and no MC — take them
 //!    before anything else whenever legal. (Plants before heat: the
 //!    plant route also banks a greenery VP.)
-//! 5. Greedy opening (NEW): pick the (corp, prelude-pair) block with the
-//!    largest keep budget (budget ≈ post-prelude MC / 3, so its argmax ≈
-//!    the most liquid start) and keep exactly that many cards.
+//! The opening choice remains a uniform sample over the joint (corp,
+//! prelude, kept) space, exactly like the baseline.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
-use tfm_engine_rs::agents::PAIRS;
+use tfm_engine_rs::agents::opening_choices;
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::state::GameState;
 
@@ -37,20 +37,9 @@ impl TfmPolicy {
     }
 }
 
-/// The per-(corp, pair) effective budget table — the engine's helper is
-/// private, so mirror it: legacy/empty lists fall back to the advertised
-/// `max_keep` for every block.
-fn effective_pair_budgets(max_keep: usize, pair_budgets: &[usize]) -> Vec<usize> {
-    if pair_budgets.len() == 2 * PAIRS.len() {
-        pair_budgets.to_vec()
-    } else {
-        vec![max_keep.min(10); 2 * PAIRS.len()]
-    }
-}
-
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "greedy opening (max-budget corp/pair, max keeps) + champion heuristics".to_string()
+        "no-pass, no-sell, resource payments, free conversions first".to_string()
     }
 
     fn generate_action(
@@ -64,10 +53,8 @@ impl Policy for TfmPolicy {
         }
         // The opening prompt carries a SINGLE OpeningChoice action that
         // describes the whole joint (corp, prelude pair, kept-cards)
-        // space — GREEDY OPENING: pick the (corp, pair) block with the
-        // largest keep budget (the budget = post-prelude MC / 3, so its
-        // argmax ≈ the most-liquid start) and keep exactly that many
-        // cards (all-keeps → the largest legal starting hand).
+        // space — expand it and sample uniformly (baseline behavior,
+        // untouched by this experiment).
         for action in actions {
             if let Action::OpeningChoice {
                 max_keep,
@@ -75,25 +62,11 @@ impl Policy for TfmPolicy {
                 ..
             } = action
             {
-                let budgets = effective_pair_budgets(*max_keep, pair_budgets);
-                if budgets.is_empty() {
+                let choices = opening_choices(*max_keep, pair_budgets);
+                if choices.is_empty() {
                     return action.clone();
                 }
-                let (block, _) = budgets
-                    .iter()
-                    .enumerate()
-                    .max_by_key(|&(i, b)| (*b, std::cmp::Reverse(i)))
-                    .unwrap();
-                let keep = budgets[block].min(10);
-                let kept: Vec<usize> = (0..keep).collect();
-                let (corp_index, pair) = (block / PAIRS.len(), block % PAIRS.len());
-                return Action::OpeningChoice {
-                    corp_index,
-                    prelude_indices: PAIRS[pair],
-                    kept_card_indices: kept,
-                    max_keep: *max_keep,
-                    pair_budgets: pair_budgets.clone(),
-                };
+                return choices[self.rng.choose_index(choices.len())].clone();
             }
         }
         // NEVER PASS and NEVER WASTE HAND: ignore Pass/PassSecondAction and
