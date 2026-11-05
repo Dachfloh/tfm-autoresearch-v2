@@ -39,10 +39,9 @@
 //!     only sells + passes remain, pass instead of selling — keep the
 //!     hand intact and refill via the production phase instead of
 //!     discarding cards at 2 MC each.
-//! 12. Endgame SP ban (NEW): from generation 7, a drawn standard project
+//! 12. Full SP ban (NEW): all standard projects are redirected out of
 //!     (11-25 MC for ~1 VP — ~8 MC/VP) is redirected into the non-SP
-//!     pool; SPs cannot pay back in the last generations (milestones do:
-//!     1.6 MC/VP).
+//!     the draw (11-25 MC for ~1 VP-equivalent).
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -69,7 +68,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "endgame SP ban (gen>=7) + champion heuristics".to_string()
+        "no standard projects at all + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -210,20 +209,18 @@ impl Policy for TfmPolicy {
                 }
             }
         }
-        // ...then ENDGAME SP BAN: from gen 7, standard projects (11-25 MC
-        // for ~1 VP-equivalent at ~8 MC/VP) cannot pay back in the last
-        // generations — redirect a drawn SP into the non-SP pool (SP only
-        // if it is all that is left).
+        // ...then SP BAN (full): standard projects (11-25 MC for ~1
+        // VP-equivalent) are simply not worth buying in this play profile;
+        // redirect a drawn SP into the non-SP pool (SP only if it is all
+        // that is left).
         if let Action::StandardProject { .. } = &picked {
-            if state.generation >= 7 {
-                let non_sp: Vec<&Action> = viable
-                    .iter()
-                    .filter(|a| !matches!(**a, Action::StandardProject { .. }))
-                    .map(|a| *a)
-                    .collect();
-                if !non_sp.is_empty() {
-                    return non_sp[self.rng.choose_index(non_sp.len())].clone();
-                }
+            let non_sp: Vec<&Action> = viable
+                .iter()
+                .filter(|a| !matches!(**a, Action::StandardProject { .. }))
+                .map(|a| *a)
+                .collect();
+            if !non_sp.is_empty() {
+                return non_sp[self.rng.choose_index(non_sp.len())].clone();
             }
         }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
