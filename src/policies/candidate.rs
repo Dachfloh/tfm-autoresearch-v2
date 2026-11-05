@@ -23,9 +23,6 @@
 //! 7. Value-ranked research picks (NEW): in draft rounds, claim the
 //!    highest-estimated-value offered card (crude VP/production estimate,
 //!    requirement-locked cards penalized) instead of a uniform pick.
-//! 8. Research-purchase gate (NEW): in the buy-drafted-card loop, keep the
-//!    uniform draw only when the drawn card's value estimate ≥ 3 MC;
-//!    otherwise stop buying for this generation (protect liquidity).
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -52,7 +49,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "research purchase gate + value picks + champion heuristics".to_string()
+        "value-ranked research picks + placement quality + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -150,32 +147,6 @@ impl Policy for TfmPolicy {
                 return best;
             }
         }
-        // ...then RESEARCH-PURCHASE GATE: if we drew a "buy drafted card"
-        // action whose card does NOT justify its 3 MC (value estimate),
-        // stop buying for this generation instead. Uniform draw otherwise.
-        if let Action::SelectOption { kind, index } = &picked {
-            if kind == "research_purchase" {
-                if let Some(card_id) = state
-                    .current_offer
-                    .as_ref()
-                    .and_then(|o| o.card_ids.get(*index).copied())
-                {
-                    // Gate: the card must justify its 3 MC price.
-                    if card_value_estimate(state, player_id, card_id) < 3 {
-                        let stop = viable.iter().find_map(|a| match a {
-                            Action::MultiSelectOption {
-                                kind,
-                                indices,
-                            } if kind == "research_purchase" && indices.is_empty() => {
-                                Some((*a).clone())
-                            }
-                            _ => None,
-                        });
-                        return stop.unwrap_or(picked);
-                    }
-                }
-            }
-        }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
         // that card's best enumerated payment variant: Steel > Titanium >
         // MC. (Each variant is a separate enumerated action; the pick
@@ -208,7 +179,41 @@ fn best_research_pick(state: &GameState, player_id: usize, viable: &[&Action]) -
         let Some(card_id) = offer.card_ids.get(*index).copied() else {
             continue;
         };
-        let value = card_value_estimate(state, player_id, card_id);
+        let Some(data) = card_data(card_id) else { continue };
+        // Value estimate (no cost deduction — the buy decision comes
+        // later and is uniform for now); requirement-locked cards are
+        // dead weight for now: subtract.
+        let mut value: i64 = jint(data, "vp").unwrap_or(0);
+        if let Some(effects) = jarray(data, "immediate_effects") {
+            for effect in effects {
+                let amount = jint(effect, "amount").unwrap_or(0);
+                let et = jstr(effect, "type").unwrap_or_default();
+                value += match et {
+                    "prod" | "any_prod" => match jstr(effect, "resource").unwrap_or_default() {
+                        "mc" => 7 * amount,
+                        "steel" => 11 * amount,
+                        "titanium" => 15 * amount,
+                        "plants" => 2 * amount,
+                        "energy" => 3 * amount,
+                        "heat" => 3 * amount,
+                        _ => 2 * amount,
+                    },
+                    "gain_resource" => match jstr(effect, "resource").unwrap_or_default() {
+                        "steel" => 2 * amount,
+                        "titanium" => 3 * amount,
+                        _ => amount,
+                    },
+                    "raise_temperature" | "gain_tr" | "raise_oxygen" => 3,
+                    "place_ocean" | "place_tile" => 3,
+                    "place_city" | "place_greenery" | "place_capital" => 2,
+                    "draw_cards" => amount,
+                    _ => 0,
+                };
+            }
+        }
+        if card_requirement_failure_reason(state, player_id, data).is_some() {
+            value -= 4; // locked now; may unlock later
+        }
         if best
             .map_or(true, |(v, bi, _)| value > v || (value == v && *index < bi))
         {
@@ -216,46 +221,6 @@ fn best_research_pick(state: &GameState, player_id: usize, viable: &[&Action]) -
         }
     }
     best.map(|(_, _, a)| (*a).clone())
-}
-
-/// Estimated value in MC-equivalents of a card for this player: direct VP
-/// plus crude immediate-effect values (production at ~7 remaining
-/// generations, resources at rough sinks), minus 4 when its requirements
-/// are currently unmet (may unlock later).
-fn card_value_estimate(state: &GameState, player_id: usize, card_id: u32) -> i64 {
-    let Some(data) = card_data(card_id) else { return 0 };
-    let mut value: i64 = jint(data, "vp").unwrap_or(0);
-    if let Some(effects) = jarray(data, "immediate_effects") {
-        for effect in effects {
-            let amount = jint(effect, "amount").unwrap_or(0);
-            let et = jstr(effect, "type").unwrap_or_default();
-            value += match et {
-                "prod" | "any_prod" => match jstr(effect, "resource").unwrap_or_default() {
-                    "mc" => 7 * amount,
-                    "steel" => 11 * amount,
-                    "titanium" => 15 * amount,
-                    "plants" => 2 * amount,
-                    "energy" => 3 * amount,
-                    "heat" => 3 * amount,
-                    _ => 2 * amount,
-                },
-                "gain_resource" => match jstr(effect, "resource").unwrap_or_default() {
-                    "steel" => 2 * amount,
-                    "titanium" => 3 * amount,
-                    _ => amount,
-                },
-                "raise_temperature" | "gain_tr" | "raise_oxygen" => 3,
-                "place_ocean" | "place_tile" => 3,
-                "place_city" | "place_greenery" | "place_capital" => 2,
-                "draw_cards" => amount,
-                _ => 0,
-            };
-        }
-    }
-    if card_requirement_failure_reason(state, player_id, data).is_some() {
-        value -= 4; // locked now; may unlock later
-    }
-    value
 }
 
 /// PLACEMENT QUALITY: among tile-placement decision actions (kind
