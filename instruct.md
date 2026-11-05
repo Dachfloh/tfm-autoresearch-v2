@@ -61,10 +61,9 @@ behaviors (`../tfm-engine/docs/python-engine-bugs.md`).
    git checkout -b autoresearch/<date>
    ```
    `<date>` is the current date as lowercase 3-letter month + day without a
-   leading zero — `nov2`, `nov10`, `jan9`. Create the branch from the current
-   HEAD (the previous run's branch tip, or `main` on the first run) so the
-   champion lineage continues; branches are never merged back. If a branch with
-   today's name already exists, append `-2`, `-3`, …
+   leading zero — `nov2`, `nov10`, `jan9`. Create the branch from the
+   current HEAD (`main`). If a branch with today's name already exists,
+   append `-2`, `-3`, …
 3. **Commit the user ideas, if changed**, as the FIRST commit of the new
    branch:
    ```bash
