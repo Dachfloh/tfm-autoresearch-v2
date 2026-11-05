@@ -1,13 +1,17 @@
-//! CANDIDATE policy — "never pass": uniform among non-pass actions.
+//! CANDIDATE policy — no-pass + never SellPatents.
 //!
-//! One idea over the random baseline: never take `Pass`/`PassSecondAction`
-//! while any real action is legal. Passes end generation participation
-//! early (or waste an action slot); playing one more real action nearly
-//! always adds VP. When ONLY pass-like actions are offered, take the
-//! offered one (Pass on action-slot 0, PassSecondAction on slot 1 — the
-//! engine offers exactly the right one). The opening choice remains a
-//! uniform sample over the joint (corp, prelude, kept) space, exactly like
-//! the baseline.
+//! Ideas over the random baseline:
+//! 1. Never take `Pass`/`PassSecondAction` while any real action is legal
+//!    (passes end generation participation early or waste an action slot;
+//!    playing one more real action nearly always adds VP).
+//! 2. Sell-patent discipline: `SellPatents` is enumerated once per hand
+//!    card and is always legal, so a uniform picker burns a large share of
+//!    its prompt probability discarding its own hand for 2 MC each. Ban it
+//!    from the preferred pool; sell only in the desperation pool (only
+//!    sells + passes offered).
+//! Everything else stays uniform among non-pass, non-sell actions; the
+//! opening choice remains a uniform sample over the joint (corp, prelude,
+//! kept) space, exactly like the baseline.
 
 use tfm_engine_rs::actions::Action;
 use tfm_engine_rs::agents::opening_choices;
@@ -32,7 +36,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no-pass: uniform among non-pass actions".to_string()
+        "no-pass + never SellPatents while a real action exists".to_string()
     }
 
     fn generate_action(
@@ -62,17 +66,33 @@ impl Policy for TfmPolicy {
                 return choices[self.rng.choose_index(choices.len())].clone();
             }
         }
-        // NEVER PASS: ignore Pass/PassSecondAction while anything real is
-        // legal.
+        // NEVER PASS and NEVER WASTE HAND: ignore Pass/PassSecondAction and
+        // SellPatents (one enumerated action per hand card, discarding a
+        // card for 2 MC — a hand-eating filler action) while anything real
+        // is legal.
         let viable: Vec<&Action> = actions
             .iter()
-            .filter(|a| !matches!(a, Action::Pass | Action::PassSecondAction))
+            .filter(|a| {
+                !matches!(
+                    a,
+                    Action::Pass | Action::PassSecondAction | Action::SellPatents { .. }
+                )
+            })
             .collect();
         if viable.is_empty() {
-            // Forced pass: only pass-like actions are offered. actions[0]
-            // is the slot-correct one (Pass at slot 0, PassSecondAction at
-            // slot 1).
-            return actions[0].clone();
+            // Desperation pool: sells and/or pass-likes only (or literally
+            // nothing but pass-likes). Uniform like the baseline.
+            let viable: Vec<&Action> = actions
+                .iter()
+                .filter(|a| !matches!(a, Action::Pass | Action::PassSecondAction))
+                .collect();
+            if viable.is_empty() {
+                // Forced pass: only pass-like actions are offered. actions[0]
+                // is the slot-correct one (Pass at slot 0, PassSecondAction
+                // at slot 1).
+                return actions[0].clone();
+            }
+            return viable[self.rng.choose_index(viable.len())].clone();
         }
         viable[self.rng.choose_index(viable.len())].clone()
     }
