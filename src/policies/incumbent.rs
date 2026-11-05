@@ -57,6 +57,10 @@
 //! 17. Special-tile placement bonus-max (NEW): place_tile pendings for
 //!     special tiles (mining areas, preserves, ...) score candidate hexes
 //!     by placement bonus instead of a uniform draw.
+//! 18. Reserve-respecting upgrades (NEW): the drawn-action upgrade rules
+//!     (placements, picks, lookaheads, funding) now all operate on the
+//!     reserve-filtered pool instead of the raw viable list, so the
+//!     milestone reserve can't be bypassed by an upgrade.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -83,7 +87,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "econ weight 150 lookahead + special-tile bonus placement".to_string()
+        "reserve-respecting lookaheads + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -210,14 +214,14 @@ impl Policy for TfmPolicy {
         // the helper below) instead of the uniform draw's hex. Draw
         // probabilities unchanged; only the hex chosen.
         if matches!(picked, Action::CompletePlayerDecision { .. }) {
-            if let Some(best) = best_placement(state, player_id, &viable) {
+            if let Some(best) = best_placement(state, player_id, &pool) {
                 return best;
             }
         }
         // ...then RESEARCH-PICK QUALITY: if we drew a draft pick, claim
         // the highest-value offered card instead.
         if matches!(picked, Action::SelectOption { .. }) {
-            if let Some(best) = best_research_pick(state, player_id, &viable) {
+            if let Some(best) = best_research_pick(state, player_id, &pool) {
                 return best;
             }
         }
@@ -243,7 +247,7 @@ impl Policy for TfmPolicy {
         // no further cascades needed (payment variants are separate
         // candidates the lookahead weighs for real).
         if let Action::PlayCard { .. } = &picked {
-            if let Some(best) = best_playcard_by_lookahead(state, player_id, &viable) {
+            if let Some(best) = best_playcard_by_lookahead(state, player_id, &pool) {
                 return best;
             }
         }
@@ -252,7 +256,7 @@ impl Policy for TfmPolicy {
         // and take the argmax (real effects; the once-per-gen budget is
         // spent on the best action first).
         if let Action::PerformCardAction { .. } = &picked {
-            if let Some(best) = best_card_action_by_lookahead(state, player_id, &viable) {
+            if let Some(best) = best_card_action_by_lookahead(state, player_id, &pool) {
                 return best;
             }
         }
@@ -270,10 +274,10 @@ impl Policy for TfmPolicy {
         // blind fund gifts the opponent the end-game metric).
         if let Action::FundAward { .. } = &picked {
             if state.generation >= 12 {
-                if let Some(better) = best_leading_award(state, player_id, &viable) {
+                if let Some(better) = best_leading_award(state, player_id, &pool) {
                     return better;
                 }
-                let non_fund: Vec<&Action> = viable
+                let non_fund: Vec<&Action> = pool
                     .iter()
                     .filter(|a| !matches!(**a, Action::FundAward { .. }))
                     .map(|a| *a)
