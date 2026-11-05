@@ -48,6 +48,9 @@
 //! 14. Claims before free converts (NEW): milestone claims (MC-gated,
 //!     raceable — the opponent acts in between our turns) jump ahead of
 //!     the free conversions from gen 9 on.
+//! 15. Playcard 1-ply lookahead (NEW): when a PlayCard is drawn, apply
+//!     each affordable play to a cloned state (real engine effects) and
+//!     take the argmax of zero-sum VP + economy.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -74,7 +77,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "corp actions first (UNMI TR/3mc, Robinson) + champion heuristics".to_string()
+        "playcard 1-ply lookahead + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -226,6 +229,16 @@ impl Policy for TfmPolicy {
                 if let Some(buy) = buys.get(self.rng.choose_index(buys.len())) {
                     return (*buy).clone();
                 }
+            }
+        }
+        // ...then PLAYCARD 1-PLY LOOKAHEAD (NEW): when a PlayCard is
+        // drawn, apply each affordable play to a cloned state (real
+        // engine effects) and take the argmax value. Returns directly —
+        // no further cascades needed (payment variants are separate
+        // candidates the lookahead weighs for real).
+        if let Action::PlayCard { .. } = &picked {
+            if let Some(best) = best_playcard_by_lookahead(state, player_id, &viable) {
+                return best;
             }
         }
         // ...then NO SELF-HARM: if we drew a player-target decision for a
@@ -508,4 +521,59 @@ fn best_leading_award(
         }
     }
     None
+}
+
+/// PLAYCARD LOOKAHEAD: score each affordable PlayCard variant by applying
+/// it to a clone and valuing the post-state; return the argmax.
+fn best_playcard_by_lookahead(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let card_actions: Vec<&Action> = viable
+        .iter()
+        .filter(|a| matches!(**a, Action::PlayCard { .. }))
+        .map(|a| *a)
+        .collect();
+    if card_actions.is_empty() {
+        return None;
+    }
+    let baseline = play_value(state, player_id);
+    let mut best: Option<(i64, &Action)> = None;
+    for a in &card_actions {
+        let mut s = state.clone();
+        let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
+            Ok(()) => play_value(&s, player_id) - baseline,
+            Err(_) => i64::MIN / 4,
+        };
+        if best.map_or(true, |(bv, _)| v > bv) {
+            best = Some((v, a));
+        }
+    }
+    best.map(|(_, a)| (*a).clone())
+}
+
+/// The playcard-lookahead valuation: zero-sum VP (×1000) plus an economy
+/// term (×100): resources + production flows × remaining generations.
+fn play_value(state: &GameState, me: usize) -> i64 {
+    let gens_left = (15.2 - state.generation as f64).max(2.0);
+    let other = 1 - me;
+    let econ = |p: &tfm_engine_rs::state::PlayerState| -> f64 {
+        let r = gens_left;
+        (p.mc as f64)
+            + (p.steel as f64) * 1.5
+            + (p.titanium as f64) * 2.0
+            + (p.plants as f64) * 0.7
+            + (p.heat as f64) * 0.3
+            + (p.energy as f64) * 0.3
+            + (p.mc_prod as f64) * 0.9 * r
+            + (p.steel_prod as f64) * 1.4 * r
+            + (p.titanium_prod as f64) * 2.0 * r
+            + (p.plant_prod as f64) * 0.7 * r
+            + (p.energy_prod as f64) * 0.7 * r
+            + (p.heat_prod as f64) * 0.7 * r
+    };
+    let me_vp = tfm_engine_rs::outcome::player_total_vp(state, me);
+    let other_vp = tfm_engine_rs::outcome::player_total_vp(state, other);
+    (1000.0 * (me_vp - other_vp) as f64 + 100.0 * (econ(&state.players[me]) - econ(&state.players[other]))) as i64
 }
