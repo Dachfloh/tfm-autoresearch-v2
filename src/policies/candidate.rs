@@ -54,6 +54,9 @@
 //! 16. Card-action lookahead (NEW): same real-effect lookahead for
 //!     PerformCardAction draws; the once-per-gen budget is spent on the
 //!     best action first.
+//! 17. Special-tile placement bonus-max (NEW): place_tile pendings for
+//!     special tiles (mining areas, preserves, ...) score candidate hexes
+//!     by placement bonus instead of a uniform draw.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -80,7 +83,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-                "econ weight 150 lookahead + champion heuristics".to_string()
+        "econ weight 150 lookahead + special-tile bonus placement".to_string()
     }
 
     fn generate_action(
@@ -430,6 +433,7 @@ fn best_placement(state: &GameState, player_id: usize, viable: &[&Action]) -> Op
         ("place_ocean", _) => PlacementKind::Ocean,
         ("place_tile", "commercial_district") | ("place_tile", "industrial_center")
         | ("place_tile", "capital") => PlacementKind::City,
+        ("place_tile", _) => PlacementKind::Bonus, // special tiles: best hex bonus
         _ => return None,
     };
     let board = &state.board;
@@ -443,6 +447,21 @@ fn best_placement(state: &GameState, player_id: usize, viable: &[&Action]) -> Op
         }
         let Some((col, row)) = value.pair_key() else { continue };
         let score: i64 = match placement {
+            PlacementKind::Bonus => board
+                .hexes
+                .iter()
+                .find(|h| h.col == col as i32 && h.row == row as i32)
+                .map(|h| {
+                    h.placement_bonus
+                        .iter()
+                        .map(|b| match b {
+                            Bonus::Titanium => 3,
+                            Bonus::Steel | Bonus::Plant => 2,
+                            Bonus::Card => 1,
+                        })
+                        .sum::<i64>()
+                })
+                .unwrap_or(0),
             PlacementKind::Ocean => board
                 .hexes
                 .iter()
@@ -486,6 +505,8 @@ enum PlacementKind {
     City,
     Greenery,
     Ocean,
+    /// Special tiles scored purely by hex placement bonus.
+    Bonus,
 }
 
 /// The card's best enumerated payment-variant action: Steel > Titanium >
