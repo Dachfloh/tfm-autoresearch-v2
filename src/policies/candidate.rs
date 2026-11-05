@@ -51,6 +51,9 @@
 //! 15. Playcard 1-ply lookahead (NEW): when a PlayCard is drawn, apply
 //!     each affordable play to a cloned state (real engine effects) and
 //!     take the argmax of zero-sum VP + economy.
+//! 16. Card-action lookahead (NEW): same real-effect lookahead for
+//!     PerformCardAction draws; the once-per-gen budget is spent on the
+//!     best action first.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -77,7 +80,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "playcard 1-ply lookahead + champion heuristics".to_string()
+                "playcard/card-action 1-ply lookahead + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -238,6 +241,15 @@ impl Policy for TfmPolicy {
         // candidates the lookahead weighs for real).
         if let Action::PlayCard { .. } = &picked {
             if let Some(best) = best_playcard_by_lookahead(state, player_id, &viable) {
+                return best;
+            }
+        }
+        // ...then CARD-ACTION LOOKAHEAD (NEW): when a PerformCardAction
+        // is drawn, apply each available card action to a cloned state
+        // and take the argmax (real effects; the once-per-gen budget is
+        // spent on the best action first).
+        if let Action::PerformCardAction { .. } = &picked {
+            if let Some(best) = best_card_action_by_lookahead(state, player_id, &viable) {
                 return best;
             }
         }
@@ -576,4 +588,34 @@ fn play_value(state: &GameState, me: usize) -> i64 {
     let me_vp = tfm_engine_rs::outcome::player_total_vp(state, me);
     let other_vp = tfm_engine_rs::outcome::player_total_vp(state, other);
     (1000.0 * (me_vp - other_vp) as f64 + 100.0 * (econ(&state.players[me]) - econ(&state.players[other]))) as i64
+}
+
+/// CARD-ACTION LOOKAHEAD: score each available PerformCardAction by
+/// applying it to a clone; return the argmax.
+fn best_card_action_by_lookahead(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let ca: Vec<&Action> = viable
+        .iter()
+        .filter(|a| matches!(**a, Action::PerformCardAction { .. }))
+        .map(|a| *a)
+        .collect();
+    if ca.is_empty() {
+        return None;
+    }
+    let baseline = play_value(state, player_id);
+    let mut best: Option<(i64, &Action)> = None;
+    for a in &ca {
+        let mut s = state.clone();
+        let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
+            Ok(()) => play_value(&s, player_id) - baseline,
+            Err(_) => i64::MIN / 4,
+        };
+        if best.map_or(true, |(bv, _)| v > bv) {
+            best = Some((v, a));
+        }
+    }
+    best.map(|(_, a)| (*a).clone())
 }
