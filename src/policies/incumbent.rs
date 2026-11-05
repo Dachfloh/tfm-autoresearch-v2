@@ -32,9 +32,13 @@
 //!    skip the conversion then (heat is worth more as cash/fuel than
 //!    8-for-nothing).
 //! 10. Always buy all drafted cards (NEW): in the research-purchase loop,
-//!     when the uniform draw lands on the STOP action, buy one of the
+//!    when the uniform draw lands on the STOP action, buy one of the
 //!     remaining drafted cards instead, so the full 4 cards/draft are
 //!     bought every generation.
+//! 11. Desperation pass-only (NEW): when nothing real is affordable and
+//!     only sells + passes remain, pass instead of selling — keep the
+//!     hand intact and refill via the production phase instead of
+//!     discarding cards at 2 MC each.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -61,7 +65,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "always buy all drafted cards (never stop research purchase) + champion".to_string()
+        "desperation: pass, never sell + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -105,19 +109,18 @@ impl Policy for TfmPolicy {
             })
             .collect();
         if viable.is_empty() {
-            // Desperation pool: sells and/or pass-likes only (or literally
-            // nothing but pass-likes). Uniform like the baseline.
-            let viable: Vec<&Action> = actions
+            // Desperation pool: only sells and/or pass-likes are left.
+            // NEVER SELL: sell-actions burn hand cards for 2 MC while
+            // locking the player out of everything — just pass; the
+            // production phase refills MC instead.
+            let passes: Vec<&Action> = actions
                 .iter()
-                .filter(|a| !matches!(a, Action::Pass | Action::PassSecondAction))
+                .filter(|a| matches!(a, Action::Pass | Action::PassSecondAction))
                 .collect();
-            if viable.is_empty() {
-                // Forced pass: only pass-like actions are offered. actions[0]
-                // is the slot-correct one (Pass at slot 0, PassSecondAction
-                // at slot 1).
+            if passes.is_empty() {
                 return actions[0].clone();
             }
-            return viable[self.rng.choose_index(viable.len())].clone();
+            return passes[0].clone();
         }
         // FREE CONVERSIONS FIRST: ConvertPlants (8 plants → greenery) and
         // ConvertHeat (8 heat → temperature) both bank TR for resources
