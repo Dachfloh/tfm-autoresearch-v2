@@ -20,11 +20,15 @@
 //!    adjacent own city-like tiles; city-like: most adjacent greenery +
 //!    future empty spots; ocean: best placement bonus — and take the
 //!    best. The uniform draw is replaced only for placement prompts.
+//! 7. Value-ranked research picks (NEW): in draft rounds, claim the
+//!    highest-estimated-value offered card (crude VP/production estimate,
+//!    requirement-locked cards penalized) instead of a uniform pick.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
-use tfm_engine_rs::data::jstr;
+use tfm_engine_rs::data::{card_data, jarray, jint, jstr};
 use tfm_engine_rs::rng::PythonRng;
+use tfm_engine_rs::rules::card_requirement_failure_reason;
 use tfm_engine_rs::state::{Bonus, GameState, HexKind};
 
 use crate::Policy;
@@ -45,7 +49,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "placement quality (city/greenery/ocean hex scoring) + champion heuristics".to_string()
+        "value-ranked research picks + placement quality + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -136,6 +140,13 @@ impl Policy for TfmPolicy {
                 return best;
             }
         }
+        // ...then RESEARCH-PICK QUALITY: if we drew a draft pick, claim
+        // the highest-value offered card instead.
+        if matches!(picked, Action::SelectOption { .. }) {
+            if let Some(best) = best_research_pick(state, player_id, &viable) {
+                return best;
+            }
+        }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
         // that card's best enumerated payment variant: Steel > Titanium >
         // MC. (Each variant is a separate enumerated action; the pick
@@ -147,6 +158,69 @@ impl Policy for TfmPolicy {
         }
         picked
     }
+}
+
+/// Among `SelectOption { kind: "research_pick", index }` actions, pick the
+/// option whose offered card has the highest estimated value. The offer
+/// rides on `state.current_offer` (kind "research_pick").
+fn best_research_pick(state: &GameState, player_id: usize, viable: &[&Action]) -> Option<Action> {
+    let offer = state.current_offer.as_ref()?;
+    if offer.kind != "research_pick" {
+        return None;
+    }
+    let mut best: Option<(i64, usize, &Action)> = None;
+    for a in viable {
+        let Action::SelectOption { kind, index } = a else {
+            continue;
+        };
+        if kind != "research_pick" {
+            continue;
+        }
+        let Some(card_id) = offer.card_ids.get(*index).copied() else {
+            continue;
+        };
+        let Some(data) = card_data(card_id) else { continue };
+        // Value estimate (no cost deduction — the buy decision comes
+        // later and is uniform for now); requirement-locked cards are
+        // dead weight for now: subtract.
+        let mut value: i64 = jint(data, "vp").unwrap_or(0);
+        if let Some(effects) = jarray(data, "immediate_effects") {
+            for effect in effects {
+                let amount = jint(effect, "amount").unwrap_or(0);
+                let et = jstr(effect, "type").unwrap_or_default();
+                value += match et {
+                    "prod" | "any_prod" => match jstr(effect, "resource").unwrap_or_default() {
+                        "mc" => 7 * amount,
+                        "steel" => 11 * amount,
+                        "titanium" => 15 * amount,
+                        "plants" => 2 * amount,
+                        "energy" => 3 * amount,
+                        "heat" => 3 * amount,
+                        _ => 2 * amount,
+                    },
+                    "gain_resource" => match jstr(effect, "resource").unwrap_or_default() {
+                        "steel" => 2 * amount,
+                        "titanium" => 3 * amount,
+                        _ => amount,
+                    },
+                    "raise_temperature" | "gain_tr" | "raise_oxygen" => 3,
+                    "place_ocean" | "place_tile" => 3,
+                    "place_city" | "place_greenery" | "place_capital" => 2,
+                    "draw_cards" => amount,
+                    _ => 0,
+                };
+            }
+        }
+        if card_requirement_failure_reason(state, player_id, data).is_some() {
+            value -= 4; // locked now; may unlock later
+        }
+        if best
+            .map_or(true, |(v, bi, _)| value > v || (value == v && *index < bi))
+        {
+            best = Some((value, *index, a));
+        }
+    }
+    best.map(|(_, _, a)| (*a).clone())
 }
 
 /// PLACEMENT QUALITY: among tile-placement decision actions (kind
