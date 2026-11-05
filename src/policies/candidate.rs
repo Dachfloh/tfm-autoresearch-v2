@@ -80,7 +80,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-                "+ SP lookahead at last resort".to_string()
+                "playcard/card-action 1-ply lookahead + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -241,14 +241,6 @@ impl Policy for TfmPolicy {
         // candidates the lookahead weighs for real).
         if let Action::PlayCard { .. } = &picked {
             if let Some(best) = best_playcard_by_lookahead(state, player_id, &viable) {
-                return best;
-            }
-        }
-        // ...then SP LOOKAHEAD (NEW): when a StandardProject is drawn
-        // (only happens as a last resort under the full SP ban), pick the
-        // best project by the same real-effect lookahead.
-        if let Action::StandardProject { .. } = &picked {
-            if let Some(best) = best_sp_by_lookahead(state, player_id, &viable) {
                 return best;
             }
         }
@@ -616,36 +608,6 @@ fn best_card_action_by_lookahead(
     let baseline = play_value(state, player_id);
     let mut best: Option<(i64, &Action)> = None;
     for a in &ca {
-        let mut s = state.clone();
-        let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
-            Ok(()) => play_value(&s, player_id) - baseline,
-            Err(_) => i64::MIN / 4,
-        };
-        if best.map_or(true, |(bv, _)| v > bv) {
-            best = Some((v, a));
-        }
-    }
-    best.map(|(_, a)| (*a).clone())
-}
-
-/// SP LOOKAHEAD: score every affordable StandardProject by applying it to
-/// a clone; return the argmax.
-fn best_sp_by_lookahead(
-    state: &GameState,
-    player_id: usize,
-    viable: &[&Action],
-) -> Option<Action> {
-    let sps: Vec<&Action> = viable
-        .iter()
-        .filter(|a| matches!(**a, Action::StandardProject { .. }))
-        .map(|a| *a)
-        .collect();
-    if sps.is_empty() {
-        return None;
-    }
-    let baseline = play_value(state, player_id);
-    let mut best: Option<(i64, &Action)> = None;
-    for a in &sps {
         let mut s = state.clone();
         let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
             Ok(()) => play_value(&s, player_id) - baseline,
