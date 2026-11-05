@@ -65,7 +65,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "milestones from gen 12 + champion heuristics".to_string()
+        "desperation: pass, never sell + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -135,10 +135,14 @@ impl Policy for TfmPolicy {
                 return action.clone();
             }
         }
-        // LATE-GAME VP PURCHASES (knob retune: gate at gen 12 — the
-        // current champion no longer starves capital, so claims can start
-        // one generation earlier).
-        if state.generation >= 12 {
+        // LATE-GAME VP PURCHASES: milestones (8 MC → 5 VP, 0.62 VP/MC —
+        // the best guaranteed VP/MC in the game) lose to compounding
+        // capital in the mid-game (measured earlier), but in the ENDGAME
+        // the marginal value of remaining production collapses — claim as
+        // soon as affordable from generation 13 on. (Awards are NOT
+        // blindly funded: their 5 VP goes to the end-game metric leader,
+        // not necessarily the funder.)
+        if state.generation >= 13 {
             for action in actions {
                 if matches!(action, Action::ClaimMilestone { .. }) {
                     return action.clone();
