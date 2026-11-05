@@ -68,7 +68,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "milestones from gen 10 + champion heuristics".to_string()
+        "milestones from gen 9 + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -140,7 +140,7 @@ impl Policy for TfmPolicy {
         }
         // LATE-GAME VP PURCHASES (knob retune: gate at gen 11 — without
         // SP purchases MC accumulates faster; claims start earlier).
-        if state.generation >= 10 {
+        if state.generation >= 9 {
             for action in actions {
                 if matches!(action, Action::ClaimMilestone { .. }) {
                     return action.clone();
