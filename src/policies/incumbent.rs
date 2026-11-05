@@ -1,6 +1,13 @@
-//! INCUMBENT policy — uniform random legal action (the starting
-//! baseline). Replace freely; keep the `TfmPolicy` shape (see
-//! `src/policies/mod.rs`) and update `description`.
+//! CANDIDATE policy — "never pass": uniform among non-pass actions.
+//!
+//! One idea over the random baseline: never take `Pass`/`PassSecondAction`
+//! while any real action is legal. Passes end generation participation
+//! early (or waste an action slot); playing one more real action nearly
+//! always adds VP. When ONLY pass-like actions are offered, take the
+//! offered one (Pass on action-slot 0, PassSecondAction on slot 1 — the
+//! engine offers exactly the right one). The opening choice remains a
+//! uniform sample over the joint (corp, prelude, kept) space, exactly like
+//! the baseline.
 
 use tfm_engine_rs::actions::Action;
 use tfm_engine_rs::agents::opening_choices;
@@ -25,7 +32,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "random legal action".to_string()
+        "no-pass: uniform among non-pass actions".to_string()
     }
 
     fn generate_action(
@@ -39,8 +46,8 @@ impl Policy for TfmPolicy {
         }
         // The opening prompt carries a SINGLE OpeningChoice action that
         // describes the whole joint (corp, prelude pair, kept-cards)
-        // space — expand it and sample uniformly, instead of always
-        // taking the offered action as-is.
+        // space — expand it and sample uniformly (baseline behavior,
+        // untouched by this experiment).
         for action in actions {
             if let Action::OpeningChoice {
                 max_keep,
@@ -55,6 +62,18 @@ impl Policy for TfmPolicy {
                 return choices[self.rng.choose_index(choices.len())].clone();
             }
         }
-        actions[self.rng.choose_index(actions.len())].clone()
+        // NEVER PASS: ignore Pass/PassSecondAction while anything real is
+        // legal.
+        let viable: Vec<&Action> = actions
+            .iter()
+            .filter(|a| !matches!(a, Action::Pass | Action::PassSecondAction))
+            .collect();
+        if viable.is_empty() {
+            // Forced pass: only pass-like actions are offered. actions[0]
+            // is the slot-correct one (Pass at slot 0, PassSecondAction at
+            // slot 1).
+            return actions[0].clone();
+        }
+        viable[self.rng.choose_index(viable.len())].clone()
     }
 }
