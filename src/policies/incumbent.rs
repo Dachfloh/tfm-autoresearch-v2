@@ -1,20 +1,18 @@
-//! CANDIDATE policy — no-pass, no-sell, resource payments.
+//! CANDIDATE policy — no-pass, no-sell, resource payments, free
+//! conversions first.
 //!
 //! Ideas over the random baseline:
-//! 1. Never take `Pass`/`PassSecondAction` while any real action is legal
-//!    (passes end generation participation early or waste an action slot;
-//!    playing one more real action nearly always adds VP).
-//! 2. Sell-patent discipline: `SellPatents` is enumerated once per hand
-//!    card and is always legal, so a uniform picker burns a large share of
-//!    its prompt probability discarding its own hand for 2 MC each. Ban it
-//!    from the preferred pool; sell only in the desperation pool (only
-//!    sells + passes offered).
-//! 3. Payment discipline (ONE CARD PICKED = ONE DIFFERENCE): the pool is
-//!    sampled exactly as in the no-sell version (same probabilities), but
-//!    when the sampled action is a `PlayCard`, it is switched to that
-//!    card's best enumerated payment variant — Steel (building tag) >
-//!    Titanium (space tag) > MC. Steel/titanium are otherwise dead value
-//!    at game end; MC is the most flexible currency.
+//! 1. Never take `Pass`/`PassSecondAction` while any real action is legal.
+//! 2. Sell-patent discipline: ban `SellPatents` from the preferred pool
+//!    (it is once-per-hand-card filler that discards the hand for 2 MC);
+//!    sell only in the desperation pool.
+//! 3. Payment discipline: when a PlayCard is drawn, switch to the card's
+//!    best enumerated payment variant (Steel > Titanium > MC).
+//! 4. Free conversions first (NEW): `ConvertPlants` (8 plants → greenery:
+//!    +1 TR + 1 own-greenery VP) and `ConvertHeat` (8 heat → temperature:
+//!    +1 TR) spend resources with no other sink and no MC — take them
+//!    before anything else whenever legal. (Plants before heat: the
+//!    plant route also banks a greenery VP.)
 //! The opening choice remains a uniform sample over the joint (corp,
 //! prelude, kept) space, exactly like the baseline.
 
@@ -41,7 +39,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no-pass, no-sell, steel/titanium before MC payments".to_string()
+        "no-pass, no-sell, resource payments, free conversions first".to_string()
     }
 
     fn generate_action(
@@ -98,6 +96,14 @@ impl Policy for TfmPolicy {
                 return actions[0].clone();
             }
             return viable[self.rng.choose_index(viable.len())].clone();
+        }
+        // FREE CONVERSIONS FIRST: ConvertPlants (8 plants → greenery) and
+        // ConvertHeat (8 heat → temperature) both bank TR for resources
+        // with no other sink. Plants first (extra greenery VP).
+        for action in actions {
+            if matches!(action, Action::ConvertPlants { .. } | Action::ConvertHeat { .. }) {
+                return action.clone();
+            }
         }
         // Uniform draw over the same pool as the no-sell version...
         let picked = viable[self.rng.choose_index(viable.len())].clone();
