@@ -23,13 +23,17 @@
 //! 7. Value-ranked research picks (NEW): in draft rounds, claim the
 //!    highest-estimated-value offered card (crude VP/production estimate,
 //!    requirement-locked cards penalized) instead of a uniform pick.
+//! 8. No self-harm (NEW): for a `player_target` pending decision with a
+//!    NEGATIVE effect amount, always target the other player — the
+//!    engine legally lists self as a target and the uniform draw
+//!    sometimes self-sabotages.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
 use tfm_engine_rs::data::{card_data, jarray, jint, jstr};
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::rules::card_requirement_failure_reason;
-use tfm_engine_rs::state::{Bonus, GameState, HexKind};
+use tfm_engine_rs::state::{Bonus, DecisionValue, GameState, HexKind};
 
 use crate::Policy;
 
@@ -49,7 +53,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "value-ranked research picks + placement quality + champion heuristics".to_string()
+        "no self-harm targeting + draft picks + placement + champion".to_string()
     }
 
     fn generate_action(
@@ -147,6 +151,14 @@ impl Policy for TfmPolicy {
                 return best;
             }
         }
+        // ...then NO SELF-HARM: if we drew a player-target decision for a
+        // NEGATIVE effect, always take the other player instead (uniform
+        // sometimes self-targets: the engine lists self as legal).
+        if let Action::CompletePlayerDecision { .. } = &picked {
+            if let Some(harmless) = best_harmless_target(state, player_id, &viable) {
+                return harmless;
+            }
+        }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
         // that card's best enumerated payment variant: Steel > Titanium >
         // MC. (Each variant is a separate enumerated action; the pick
@@ -160,6 +172,37 @@ impl Policy for TfmPolicy {
     }
 }
 
+/// best_research_pick's estimator lives above; this helper implements the
+/// NO SELF-HARM rule: for a `player_target` pending decision with a
+/// NEGATIVE effect amount, always target the other player (the engine
+/// legally lists self too, and the uniform draw sometimes self-sabotages).
+fn best_harmless_target(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let pending = state.players[player_id].pending_player_decision.as_ref()?;
+    if pending.kind != "player_target" {
+        return None;
+    }
+    // Negative-amount prompts only (`gain_resource` plants / `any_prod`).
+    let amount = pending.effect.as_ref().and_then(|e| jint(e, "amount"));
+    if amount.map_or(true, |a| a >= 0) {
+        return None; // positive or unknown effect: keep the draw
+    }
+    let other = 1 - player_id;
+    viable.iter().find_map(|a| match a {
+        Action::CompletePlayerDecision { decision, value } if decision == "player_target" => {
+            if let DecisionValue::Int(v) = value {
+                if *v == other as i64 {
+                    return Some((*a).clone());
+                }
+            }
+            None
+        }
+        _ => None,
+    })
+}
 /// Among `SelectOption { kind: "research_pick", index }` actions, pick the
 /// option whose offered card has the highest estimated value. The offer
 /// rides on `state.current_offer` (kind "research_pick").
