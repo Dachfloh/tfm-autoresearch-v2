@@ -40,8 +40,11 @@
 //!     hand intact and refill via the production phase instead of
 //!     discarding cards at 2 MC each.
 //! 12. Full SP ban (NEW): all standard projects are redirected out of
-//!     (11-25 MC for ~1 VP — ~8 MC/VP) is redirected into the non-SP
-//!     the draw (11-25 MC for ~1 VP-equivalent).
+//!     the draw (11-25 MC for ~1 VP-equivalent; last-resort fallback).
+//! 13. vp-condition-aware research picks (NEW): resource_per_n/
+//!     jovian_multiplier vp_condition cards bank stored resources as
+//!     end-game VP; the pick estimator adds a bump (+4 animal, +3
+//!     microbe, +3 jovian) so drafts claim the engine cards.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -68,7 +71,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "milestones from gen 9 + champion heuristics".to_string()
+        "vp-condition-aware research picks + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -319,6 +322,27 @@ fn best_research_pick(state: &GameState, player_id: usize, viable: &[&Action]) -
         }
         if card_requirement_failure_reason(state, player_id, data).is_some() {
             value -= 4; // locked now; may unlock later
+        }
+        // End-game VP ENGINES (NEW): resource_per_n vp_condition cards
+        // bank their stored resource as VP (animals 1/1-2, microbes
+        // 1/2-4) and their production effects keep adding every
+        // generation — worth more than the raw `vp` field suggests.
+        if let Some(cond) = data.get("vp_condition") {
+            let c_type = jstr(cond, "type").unwrap_or_default();
+            let c_res = jstr(cond, "resource").unwrap_or_default();
+            if c_type == "resource_per_n" {
+                value += match c_res {
+                    "animal" => 4,
+                    "microbe" => 3,
+                    _ => 2,
+                };
+            } else if c_type == "jovian_multiplier" {
+                value += 3;
+            } else if c_type == "resource_at_least" {
+                value += 2;
+            } else if c_type == "adjacent_city_tiles" || c_type == "ocean_adjacency" {
+                value += 2;
+            }
         }
         if best
             .map_or(true, |(v, bi, _)| value > v || (value == v && *index < bi))
