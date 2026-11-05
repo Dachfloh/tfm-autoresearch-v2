@@ -72,7 +72,9 @@ behaviors (`../tfm-engine/docs/python-engine-bugs.md`).
    git commit -m "user ideas <date>"
    ```
    If `user-ideas.md` is unchanged, skip this commit.
-4. **Run and log the baseline** (see Baseline) to verify the setup before any
+4. **Initialize log:** if results.tsv is missing or is missing a header, create/initialize
+   it with: date	commit	status	winrate	avg_gen	avg_vp	avg_sps	avg_cards	description
+5. **Run and log the baseline** (see Baseline) to verify the setup before any
    experiments.
 
 ## Evaluation
