@@ -65,7 +65,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "milestones from gen 12 + champion heuristics".to_string()
+        "metric-lead award funding (retest) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -185,6 +185,25 @@ impl Policy for TfmPolicy {
         if let Action::CompletePlayerDecision { .. } = &picked {
             if let Some(harmless) = best_harmless_target(state, player_id, &viable) {
                 return harmless;
+            }
+        }
+        // ...then AWARD FUNDING DISCIPLINE (retest): a drawn award funding
+        // in the endgame is redirected to an award whose metric we
+        // currently LEAD; with no led metric, skip funding this prompt (a
+        // blind fund gifts the opponent the end-game metric).
+        if let Action::FundAward { .. } = &picked {
+            if state.generation >= 12 {
+                if let Some(better) = best_leading_award(state, player_id, &viable) {
+                    return better;
+                }
+                let non_fund: Vec<&Action> = viable
+                    .iter()
+                    .filter(|a| !matches!(**a, Action::FundAward { .. }))
+                    .map(|a| *a)
+                    .collect();
+                if !non_fund.is_empty() {
+                    return non_fund[self.rng.choose_index(non_fund.len())].clone();
+                }
             }
         }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
@@ -400,6 +419,29 @@ fn best_card_payment_variant(viable: &[&Action], card_id: u32) -> Option<Action>
                     return Some((*a).clone());
                 }
             }
+        }
+    }
+    None
+}
+
+/// AWARD FUNDING: among FundAward actions, the first award whose metric
+/// the player currently leads (strictly > opponent); None when nothing
+/// is led.
+fn best_leading_award(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let other = 1 - player_id;
+    for a in viable {
+        let Action::FundAward { award_id } = a else {
+            continue;
+        };
+        let Some(award) = state.awards.iter().find(|m| m.id == *award_id) else {
+            continue;
+        };
+        if award.metric(state, player_id) > award.metric(state, other) {
+            return Some((*a).clone());
         }
     }
     None
