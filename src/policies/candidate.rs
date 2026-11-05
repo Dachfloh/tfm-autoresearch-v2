@@ -87,7 +87,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "pick-est TR weight 4 + champion heuristics".to_string()
+        "pick-est TR weight 5 + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -388,7 +388,7 @@ fn best_research_pick(state: &GameState, player_id: usize, viable: &[&Action]) -
                         "titanium" => 3 * amount,
                         _ => amount,
                     },
-                    "raise_temperature" | "gain_tr" | "raise_oxygen" => 4,
+                    "raise_temperature" | "gain_tr" | "raise_oxygen" => 5,
                     "place_ocean" | "place_tile" => 3,
                     "place_city" | "place_greenery" | "place_capital" => 2,
                     "draw_cards" => 2 * amount,
