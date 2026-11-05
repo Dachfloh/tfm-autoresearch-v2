@@ -27,14 +27,17 @@
 //!    NEGATIVE effect amount, always target the other player — the
 //!    engine legally lists self as a target and the uniform draw
 //!    sometimes self-sabotages.
-//! 9. Don't ConvertHeat at max temperature (NEW): raise_temperature()
-//!    no-ops at 8°C while ConvertHeat still consumes the 8 heat —
-//!    skip the conversion then (heat is worth more as cash/fuel than
-//!    8-for-nothing).
+//! 9. Don't ConvertHeat at max temperature: raise_temperature() no-ops
+//!    at 8°C while ConvertHeat still consumes the 8 heat — skip the
+//!    conversion then.
+//! 10. Value-ranked opening (NEW): score the 12 (corp, prelude-pair)
+//!     blocks by estimated value (start_mc + corporate start productions
+//!     + effects + both preludes' immediate effects) and take the argmax
+//!     block; the kept subset stays uniform within that block.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
-use tfm_engine_rs::agents::opening_choices;
-use tfm_engine_rs::data::{card_data, jarray, jint, jstr};
+use tfm_engine_rs::agents::{opening_choices, PAIRS};
+use tfm_engine_rs::data::{card_data, corporation_data, jarray, jint, jobj, jstr, prelude_data};
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::rules::card_requirement_failure_reason;
 use tfm_engine_rs::state::{Bonus, DecisionValue, GameState, HexKind};
@@ -57,7 +60,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no ConvertHeat at max temp + self-harm guard + champion".to_string()
+        "value-ranked opening (corp/prelude block) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -71,8 +74,11 @@ impl Policy for TfmPolicy {
         }
         // The opening prompt carries a SINGLE OpeningChoice action that
         // describes the whole joint (corp, prelude pair, kept-cards)
-        // space — expand it and sample uniformly (baseline behavior,
-        // untouched by this experiment).
+        // space — VALUE-RANKED (corp, prelude-pair) selection: score each
+        // of the 12 (corp, pair) blocks by estimated value (start_mc +
+        // corporate production / effects + both preludes' immediate
+        // effects); take the argmax block; sample the kept subset
+        // uniformly WITHIN that block (keeps stay uniform as before).
         for action in actions {
             if let Action::OpeningChoice {
                 max_keep,
@@ -84,7 +90,42 @@ impl Policy for TfmPolicy {
                 if choices.is_empty() {
                     return action.clone();
                 }
-                return choices[self.rng.choose_index(choices.len())].clone();
+                let Some(offer) = state.current_offer.as_ref() else {
+                    return choices[self.rng.choose_index(choices.len())].clone();
+                };
+                let mut scores = vec![i64::MIN / 4; 2 * PAIRS.len()];
+                for (block, (pair_a, pair_b)) in PAIRS.iter().enumerate() {
+                    let corp_index = block / PAIRS.len();
+                    let Some(&corp_id) = offer.corp_ids.get(corp_index) else { continue };
+                    let (Some(&pid_a), Some(&pid_b)) = (
+                        offer.prelude_ids.get(*pair_a),
+                        offer.prelude_ids.get(*pair_b),
+                    ) else {
+                        continue;
+                    };
+                    scores[block] = offer_value(corp_id, pid_a, pid_b);
+                }
+                let block = (0..scores.len())
+                    .max_by(|&i, &j| scores[i].cmp(&scores[j]))
+                    .unwrap_or(0);
+                let in_block: Vec<&Action> = choices
+                    .iter()
+                    .filter(|c| match c {
+                        Action::OpeningChoice {
+                            corp_index,
+                            prelude_indices,
+                            ..
+                        } => {
+                            *corp_index == block / PAIRS.len()
+                                && *prelude_indices == PAIRS[block % PAIRS.len()]
+                        }
+                        _ => false,
+                    })
+                    .collect();
+                if in_block.is_empty() {
+                    return choices[self.rng.choose_index(choices.len())].clone();
+                }
+                return in_block[self.rng.choose_index(in_block.len())].clone();
             }
         }
         // NEVER PASS and NEVER WASTE HAND: ignore Pass/PassSecondAction and
@@ -384,4 +425,71 @@ fn best_card_payment_variant(viable: &[&Action], card_id: u32) -> Option<Action>
         }
     }
     None
+}
+
+/// Estimated MC-equivalent value of one (corp, prelude pair) opening
+/// block: start_mc + corporate start productions / effects + both
+/// preludes' immediate effects. Same crude weight table as the card
+/// estimator.
+fn offer_value(corp_id: u32, pid_a: u32, pid_b: u32) -> i64 {
+    let mut value: i64 = 0;
+    if let Some(corp) = corporation_data(corp_id) {
+        value += jint(corp, "start_mc").unwrap_or(0);
+        if let Some(prod) = jobj(corp, "start_production") {
+            for (resource, amount) in prod {
+                let amount = amount.as_i64().unwrap_or(0);
+                let w = match resource.as_str() {
+                    "mc_prod" => 7,
+                    "steel_prod" => 11,
+                    "titanium_prod" => 15,
+                    "plant_prod" => 2,
+                    "energy_prod" => 3,
+                    "heat_prod" => 3,
+                    _ => 2,
+                };
+                value += amount * w;
+            }
+        }
+        if let Some(effects) = jarray(corp, "effects") {
+            for effect in effects {
+                let et = jstr(effect, "type").unwrap_or_default();
+                if et == "rebate_on_cost_threshold" {
+                    // E.g. Credicor: +4 MC on every project ≥ 20.
+                    value += jint(effect, "amount").unwrap_or(0) * 2;
+                }
+            }
+        }
+    }
+    for pid in [pid_a, pid_b] {
+        if let Some(prelude) = prelude_data(pid) {
+            if let Some(effects) = jarray(prelude, "immediate_effects") {
+                for effect in effects {
+                    let amount = jint(effect, "amount").unwrap_or(0);
+                    let et = jstr(effect, "type").unwrap_or_default();
+                    value += match et {
+                        "prod" | "any_prod" => match jstr(effect, "resource").unwrap_or_default() {
+                            "mc" => 7 * amount,
+                            "steel" => 11 * amount,
+                            "titanium" => 15 * amount,
+                            "plants" => 2 * amount,
+                            "energy" => 3 * amount,
+                            "heat" => 3 * amount,
+                            _ => 2 * amount,
+                        },
+                        "gain_resource" => match jstr(effect, "resource").unwrap_or_default() {
+                            "steel" => 2 * amount,
+                            "titanium" => 3 * amount,
+                            _ => amount,
+                        },
+                        "raise_temperature" | "gain_tr" | "raise_oxygen" => 3,
+                        "place_ocean" | "place_tile" => 3,
+                        "place_city" | "place_greenery" | "place_capital" => 2,
+                        "draw_cards" => amount,
+                        _ => 0,
+                    };
+                }
+            }
+        }
+    }
+    value
 }
