@@ -39,9 +39,6 @@
 //!     only sells + passes remain, pass instead of selling — keep the
 //!     hand intact and refill via the production phase instead of
 //!     discarding cards at 2 MC each.
-//! 12. Always buy fresh cards (NEW): the Guild/Network buy-or-discard
-//!     prompts (3 MC for a fresh unseen card) always take the "buy"
-//!     option instead of coin-flipping with the uniform draw.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -68,7 +65,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "always buy fresh cards (guild/network) + champion heuristics".to_string()
+        "metric-lead award funding (retest) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -207,30 +204,6 @@ impl Policy for TfmPolicy {
                 if !non_fund.is_empty() {
                     return non_fund[self.rng.choose_index(non_fund.len())].clone();
                 }
-            }
-        }
-        // ...then ALWAYS BUY FRESH CARDS: for the Guild/Network
-        // buy-or-discard pending prompts (the actions list is the prompt's
-        // own options), take the "buy" option — a fresh card at 3 MC is a
-        // hand asset (draft buy-outs won).
-        if matches!(picked, Action::CompletePlayerDecision { .. }) {
-            let buy = viable.iter().find_map(|a| match &**a {
-                Action::CompletePlayerDecision { decision, value } => {
-                    let is_buy_prompt =
-                        decision.as_str() == "inventors_guild" || decision.as_str() == "business_network";
-                    if is_buy_prompt {
-                        if let DecisionValue::Str(s) = value {
-                            if s.as_str() == "buy" {
-                                return Some((*a).clone());
-                            }
-                        }
-                    }
-                    None
-                }
-                _ => None,
-            });
-            if let Some(buy) = buy {
-                return buy;
             }
         }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
