@@ -40,8 +40,11 @@
 //!     hand intact and refill via the production phase instead of
 //!     discarding cards at 2 MC each.
 //! 12. Full SP ban (NEW): all standard projects are redirected out of
-//!     (11-25 MC for ~1 VP — ~8 MC/VP) is redirected into the non-SP
-//!     the draw (11-25 MC for ~1 VP-equivalent).
+//!     the draw (11-25 MC for ~1 VP-equivalent; last-resort fallback).
+//! 13. Milestone-ready mc reserve (NEW): from gen 9, with a claimable
+//!     milestone and mc < 8, drop MC-costing plays (MC-paid cards, SPs,
+//!     research buys, award funds) so the claim lands sooner; free
+//!     actions stay.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -68,7 +71,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "milestones from gen 9 + champion heuristics".to_string()
+        "milestone-ready mc reserve (gen>=9) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -147,8 +150,40 @@ impl Policy for TfmPolicy {
                 }
             }
         }
+        // MILESTONE-READY MC RESERVE (NEW): from gen 9, when some
+        // unclaimed milestone's requirement is already met but MC is
+        // short (< 8), stop spending MC: drop MC-costing plays (MC-paid
+        // cards, standard projects, award funds) from the pool so the
+        // claim lands sooner. Free actions (converts, resource-paid
+        // plays, card/corp actions, pending resolutions) stay.
+        let reserve = state.generation >= 9
+            && state.players[player_id].mc < 8
+            && state
+                .milestones
+                .iter()
+                .any(|m| m.claimed_by.is_none() && m.requirements_met(state, player_id));
+        let pool: Vec<&Action> = if reserve {
+            let reserved: Vec<&Action> = viable
+                .iter()
+                .filter(|a| match a {
+                    Action::StandardProject { .. } | Action::FundAward { .. } => false,
+                    Action::PlayCard { payment_method, .. } => {
+                        !matches!(payment_method, Some(PaymentMethod::Mc))
+                    }
+                    _ => true,
+                })
+                .map(|a| *a)
+                .collect();
+            if reserved.is_empty() {
+                viable.clone()
+            } else {
+                reserved
+            }
+        } else {
+            viable.clone()
+        };
         // Uniform draw over the same pool as the no-sell version...
-        let picked = viable[self.rng.choose_index(viable.len())].clone();
+        let picked = pool[self.rng.choose_index(pool.len())].clone();
         // ...then PLACEMENT QUALITY: if the picked action resolves a
         // tile-placement decision, upgrade it to the best-scored hex (see
         // the helper below) instead of the uniform draw's hex. Draw
@@ -170,8 +205,8 @@ impl Policy for TfmPolicy {
         // stop buying early (drafted cards are the value-ranked picks; at
         // 3 MC each they more than pay for themselves in play volume).
         if let Action::MultiSelectOption { kind, indices } = &picked {
-            if kind == "research_purchase" && indices.is_empty() {
-                let buys: Vec<&Action> = viable
+            if kind == "research_purchase" && indices.is_empty() && !reserve {
+                let buys: Vec<&Action> = pool
                     .iter()
                     .filter(|a| matches!(**a, Action::SelectOption { kind: k, .. } if k == "research_purchase"))
                     .map(|a| *a)
