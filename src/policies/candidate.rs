@@ -74,7 +74,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "milestone-ready mc reserve (gen>=9) + champion heuristics".to_string()
+        "claims before free converts + champion heuristics".to_string()
     }
 
     fn generate_action(
