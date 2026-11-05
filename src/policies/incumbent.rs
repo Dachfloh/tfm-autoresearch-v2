@@ -68,7 +68,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no standard projects at all + champion heuristics".to_string()
+        "milestones from gen 11 + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -138,10 +138,9 @@ impl Policy for TfmPolicy {
                 return action.clone();
             }
         }
-        // LATE-GAME VP PURCHASES (knob retune: gate at gen 12 — the
-        // current champion no longer starves capital, so claims can start
-        // one generation earlier).
-        if state.generation >= 12 {
+        // LATE-GAME VP PURCHASES (knob retune: gate at gen 11 — without
+        // SP purchases MC accumulates faster; claims start earlier).
+        if state.generation >= 11 {
             for action in actions {
                 if matches!(action, Action::ClaimMilestone { .. }) {
                     return action.clone();
