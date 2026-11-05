@@ -54,6 +54,9 @@
 //! 16. Card-action lookahead (NEW): same real-effect lookahead for
 //!     PerformCardAction draws; the once-per-gen budget is spent on the
 //!     best action first.
+//! 17. Last-resort SP lookahead (NEW): when the pool is ALL standard
+//!     projects (the ban's strict fallback), pick the best SP by the
+//!     real-effect lookahead instead of the uniform draw.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -80,7 +83,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-                "playcard/card-action 1-ply lookahead + champion heuristics".to_string()
+                "last-resort SP lookahead (all-SP pools) + champion".to_string()
     }
 
     fn generate_action(
@@ -244,6 +247,17 @@ impl Policy for TfmPolicy {
                 return best;
             }
         }
+        // ...then SP LOOKAHEAD (LAST-RESORT ONLY): under the full SP ban
+        // an SP is drawn/bought only when nothing else is legal; then pick
+        // the best project by the real-effect lookahead.
+        if viable.iter().all(|a| matches!(a, Action::StandardProject { .. })) {
+            if let Action::StandardProject { .. } = &picked {
+                if let Some(best) = best_sp_by_lookahead(state, player_id, &viable) {
+                    return best;
+                }
+            }
+        }
+
         // ...then CARD-ACTION LOOKAHEAD (NEW): when a PerformCardAction
         // is drawn, apply each available card action to a cloned state
         // and take the argmax (real effects; the once-per-gen budget is
@@ -608,6 +622,36 @@ fn best_card_action_by_lookahead(
     let baseline = play_value(state, player_id);
     let mut best: Option<(i64, &Action)> = None;
     for a in &ca {
+        let mut s = state.clone();
+        let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
+            Ok(()) => play_value(&s, player_id) - baseline,
+            Err(_) => i64::MIN / 4,
+        };
+        if best.map_or(true, |(bv, _)| v > bv) {
+            best = Some((v, a));
+        }
+    }
+    best.map(|(_, a)| (*a).clone())
+}
+
+/// SP LOOKAHEAD (LAST-RESORT): score every affordable StandardProject by
+/// applying it to a clone; return the argmax.
+fn best_sp_by_lookahead(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let sps: Vec<&Action> = viable
+        .iter()
+        .filter(|a| matches!(**a, Action::StandardProject { .. }))
+        .map(|a| *a)
+        .collect();
+    if sps.is_empty() {
+        return None;
+    }
+    let baseline = play_value(state, player_id);
+    let mut best: Option<(i64, &Action)> = None;
+    for a in &sps {
         let mut s = state.clone();
         let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
             Ok(()) => play_value(&s, player_id) - baseline,
