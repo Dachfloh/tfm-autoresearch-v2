@@ -74,7 +74,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "claims before free converts + champion heuristics".to_string()
+        "corp actions first (UNMI TR/3mc, Robinson) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -150,6 +150,15 @@ impl Policy for TfmPolicy {
                 | Action::ConvertHeat { .. }
                     if !(matches!(action, Action::ConvertHeat { .. }) && state.global_params.temperature >= tfm_engine_rs::state::MAX_TEMPERATURE))
             {
+                return action.clone();
+            }
+        }
+        // CORPORATION ACTIONS FIRST (NEW): UNMI (+1 TR for 3 MC — the
+        // best value in the game, usable after any TR raise this gen) and
+        // Robinson (+1 lowest production for 4 MC) fire as top priority,
+        // every generation they are legal.
+        for action in actions {
+            if matches!(action, Action::PerformCorporationAction { .. }) {
                 return action.clone();
             }
         }
