@@ -40,8 +40,11 @@
 //!     hand intact and refill via the production phase instead of
 //!     discarding cards at 2 MC each.
 //! 12. Full SP ban (NEW): all standard projects are redirected out of
-//!     (11-25 MC for ~1 VP — ~8 MC/VP) is redirected into the non-SP
-//!     the draw (11-25 MC for ~1 VP-equivalent).
+//!     the draw (11-25 MC for ~1 VP-equivalent; last-resort fallback).
+//! 13. 1-ply lookahead (NEW): for the remaining pool, apply each
+//!     candidate action to a cloned state and pick argmax of the modeled
+//!     value delta: zero-sum (VP spread, extra TR weight) plus an economy
+//!     term (resources + production × remaining generations estimate).
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -68,7 +71,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "milestones from gen 9 + champion heuristics".to_string()
+        "1-ply lookahead selection + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -147,8 +150,14 @@ impl Policy for TfmPolicy {
                 }
             }
         }
-        // Uniform draw over the same pool as the no-sell version...
-        let picked = viable[self.rng.choose_index(viable.len())].clone();
+        // 1-PLY LOOKAHEAD (new default for the remaining pool): apply each
+        // candidate action to a cloned state and pick argmax of the modeled
+        // value delta; fall back to the uniform draw if scoring is
+        // unavailable.
+        let picked = match best_lookahead(state, player_id, &viable) {
+            Some(best) => best,
+            None => viable[self.rng.choose_index(viable.len())].clone(),
+        };
         // ...then PLACEMENT QUALITY: if the picked action resolves a
         // tile-placement decision, upgrade it to the best-scored hex (see
         // the helper below) instead of the uniform draw's hex. Draw
@@ -461,4 +470,52 @@ fn best_leading_award(
         }
     }
     None
+}
+
+/// 1-PLY LOOKAHEAD: score each viable action by applying it to a cloned
+/// state; return the argmax action.
+fn best_lookahead(state: &GameState, player_id: usize, viable: &[&Action]) -> Option<Action> {
+    let baseline = state_value(state, player_id);
+    let mut best: Option<(i64, &Action)> = None;
+    for a in viable {
+        let mut s = state.clone();
+        let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
+            Ok(()) => state_value(&s, player_id) - baseline,
+            Err(_) => i64::MIN / 4,
+        };
+        if best.map_or(true, |(bv, _)| v > bv) {
+            best = Some((v, a));
+        }
+    }
+    best.map(|(_, a)| (*a).clone())
+}
+
+/// Modeled absolute value of the position for `me`: zero-sum VP spread
+/// (×1000) plus an economy term (resources + production × remaining
+/// generations), minus the same for the opponent.
+fn state_value(state: &GameState, me: usize) -> i64 {
+    let other = 1 - me;
+    let gens_left: f64 = ((15.5 - state.generation as f64).max(1.5)).min(14.0);
+    let economy = |p: &tfm_engine_rs::state::PlayerState| -> f64 {
+        let r = gens_left;
+        (p.mc as f64) * 1.0
+            + (p.steel as f64) * 1.5
+            + (p.titanium as f64) * 2.0
+            + (p.plants as f64) * 0.7
+            + (p.heat as f64) * 0.3
+            + (p.energy as f64) * 0.3
+            + (p.mc_prod as f64) * 0.9 * r
+            + (p.steel_prod as f64) * 1.4 * r
+            + (p.titanium_prod as f64) * 2.0 * r
+            + (p.plant_prod as f64) * 0.7 * r
+            + (p.energy_prod as f64) * 0.7 * r
+            + (p.heat_prod as f64) * 0.7 * r
+    };
+    let me_vp = tfm_engine_rs::outcome::player_total_vp(state, me);
+    let other_vp = tfm_engine_rs::outcome::player_total_vp(state, other);
+    let me_econ = economy(&state.players[me]);
+    let other_econ = economy(&state.players[other]);
+    ((me_vp - other_vp) as f64 * 1000.0
+        + (me_econ - other_econ) * 10.0
+        + (state.players[me].tr as f64 - state.players[other].tr as f64) * 900.0) as i64
 }
