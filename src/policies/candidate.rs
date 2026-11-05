@@ -1,16 +1,13 @@
-//! CANDIDATE policy — no-pass + milestone/award priority.
+//! CANDIDATE policy — "never pass": uniform among non-pass actions.
 //!
-//! Two ideas over the random baseline:
-//! 1. Never take `Pass`/`PassSecondAction` while any real action is legal
-//!    (passes end generation participation early or waste an action slot;
-//!    playing one more real action nearly always adds VP).
-//! 2. Milestone/award priority: if a milestone claim (8 MC → 5 VP) or an
-//!    award funding (8–14 MC → 5 VP) is legal, take it before anything
-//!    else. Milestones first (flat 8 MC), then awards; lowest id within
-//!    each — deterministic and simple.
-//! Everything else stays uniform among non-pass actions; the opening
-//! choice remains a uniform sample over the joint (corp, prelude, kept)
-//! space, exactly like the baseline.
+//! One idea over the random baseline: never take `Pass`/`PassSecondAction`
+//! while any real action is legal. Passes end generation participation
+//! early (or waste an action slot); playing one more real action nearly
+//! always adds VP. When ONLY pass-like actions are offered, take the
+//! offered one (Pass on action-slot 0, PassSecondAction on slot 1 — the
+//! engine offers exactly the right one). The opening choice remains a
+//! uniform sample over the joint (corp, prelude, kept) space, exactly like
+//! the baseline.
 
 use tfm_engine_rs::actions::Action;
 use tfm_engine_rs::agents::opening_choices;
@@ -35,7 +32,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no-pass + claim milestones / fund awards first".to_string()
+        "no-pass: uniform among non-pass actions".to_string()
     }
 
     fn generate_action(
@@ -63,18 +60,6 @@ impl Policy for TfmPolicy {
                     return action.clone();
                 }
                 return choices[self.rng.choose_index(choices.len())].clone();
-            }
-        }
-        // Priority: 5-VP-per-cheap-MC purchases. Milestone claims (flat
-        // 8 MC) first, then award fundings — take the first legal one.
-        for action in actions {
-            if matches!(action, Action::ClaimMilestone { .. }) {
-                return action.clone();
-            }
-        }
-        for action in actions {
-            if matches!(action, Action::FundAward { .. }) {
-                return action.clone();
             }
         }
         // NEVER PASS: ignore Pass/PassSecondAction while anything real is
