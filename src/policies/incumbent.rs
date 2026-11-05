@@ -31,6 +31,10 @@
 //!    no-ops at 8°C while ConvertHeat still consumes the 8 heat —
 //!    skip the conversion then (heat is worth more as cash/fuel than
 //!    8-for-nothing).
+//! 10. Always buy all drafted cards (NEW): in the research-purchase loop,
+//!     when the uniform draw lands on the STOP action, buy one of the
+//!     remaining drafted cards instead, so the full 4 cards/draft are
+//!     bought every generation.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -57,7 +61,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no ConvertHeat at max temp + self-harm guard + champion".to_string()
+        "always buy all drafted cards (never stop research purchase) + champion".to_string()
     }
 
     fn generate_action(
@@ -158,6 +162,22 @@ impl Policy for TfmPolicy {
         if matches!(picked, Action::SelectOption { .. }) {
             if let Some(best) = best_research_pick(state, player_id, &viable) {
                 return best;
+            }
+        }
+        // ...then BUY-ALL DRAFTED: if we drew the research-purchase STOP
+        // action, buy one of the remaining drafted cards instead — never
+        // stop buying early (drafted cards are the value-ranked picks; at
+        // 3 MC each they more than pay for themselves in play volume).
+        if let Action::MultiSelectOption { kind, indices } = &picked {
+            if kind == "research_purchase" && indices.is_empty() {
+                let buys: Vec<&Action> = viable
+                    .iter()
+                    .filter(|a| matches!(**a, Action::SelectOption { kind: k, .. } if k == "research_purchase"))
+                    .map(|a| *a)
+                    .collect();
+                if let Some(buy) = buys.get(self.rng.choose_index(buys.len())) {
+                    return (*buy).clone();
+                }
             }
         }
         // ...then NO SELF-HARM: if we drew a player-target decision for a
