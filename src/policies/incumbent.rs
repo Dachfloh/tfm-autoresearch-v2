@@ -87,7 +87,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "reserve-respecting lookaheads + champion heuristics".to_string()
+        "pick-est card draws 2x + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -391,7 +391,7 @@ fn best_research_pick(state: &GameState, player_id: usize, viable: &[&Action]) -
                     "raise_temperature" | "gain_tr" | "raise_oxygen" => 3,
                     "place_ocean" | "place_tile" => 3,
                     "place_city" | "place_greenery" | "place_capital" => 2,
-                    "draw_cards" => amount,
+                    "draw_cards" => 2 * amount,
                     _ => 0,
                 };
             }
