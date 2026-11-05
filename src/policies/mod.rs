@@ -11,6 +11,7 @@
 
 pub mod candidate;
 pub mod incumbent;
+pub mod probe;
 pub mod random;
 
 use crate::Policy;
@@ -21,6 +22,7 @@ pub fn by_name(name: &str, seed: u64, seat: usize) -> Box<dyn Policy + Send> {
         "incumbent" => Box::new(incumbent::TfmPolicy::new(seed, seat)),
         "candidate" => Box::new(candidate::TfmPolicy::new(seed, seat)),
         "random" => Box::new(random::TfmPolicy::new(seed, seat)),
+        "probe" => Box::new(probe::TfmPolicy::new(seed, seat)),
         other => panic!("unknown policy {other:?} — register it in src/policies/mod.rs"),
     }
 }
