@@ -74,7 +74,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "engine card actions priority + champion heuristics".to_string()
+        "corp actions first (UNMI TR/3mc, Robinson) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -160,24 +160,6 @@ impl Policy for TfmPolicy {
         for action in actions {
             if matches!(action, Action::PerformCorporationAction { .. }) {
                 return action.clone();
-            }
-        }
-        // ENGINE CARD ACTIONS FIRST (NEW): fire the high-value
-        // renewable converters / draws at priority, in value order:
-        // Ore Processor (4 energy -> 1 titanium + oxygen = +1 TR), Water
-        // Splitting Plant (3 energy -> oxygen), Caretaker Contract
-        // (8 heat -> +1 TR), AI Central (free 2 draws), Ironworks
-        // (4 energy -> 2 steel), Aquifer Pumping (8 MC -> ocean =
-        // +1 TR instead of the banned 18-MC SP), Restricted Area
-        // (2 MC -> 1 card), Physics Complex (6 energy -> ...).
-        // (IDs from the frozen card registry.)
-        for card_id in [104u32, 177, 154, 208, 101, 187, 199, 95] {
-            for action in actions {
-                if let Action::PerformCardAction { card_id: c, .. } = action {
-                    if *c == card_id {
-                        return action.clone();
-                    }
-                }
             }
         }
         // MILESTONE-READY MC RESERVE (NEW): from gen 9, when some
