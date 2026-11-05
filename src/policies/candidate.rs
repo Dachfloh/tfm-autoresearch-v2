@@ -74,7 +74,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "corp actions first (UNMI TR/3mc, Robinson) + champion heuristics".to_string()
+        "Security Fleet priority + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -160,6 +160,16 @@ impl Policy for TfmPolicy {
         for action in actions {
             if matches!(action, Action::PerformCorporationAction { .. }) {
                 return action.clone();
+            }
+        }
+        // SECURITY FLEET FIRST (NEW): the fleet card action converts 1
+        // titanium into 1 fighter = +1 VP at 3 MC-equivalents — the best
+        // conversion in play; fire whenever legal.
+        for action in actions {
+            if let Action::PerformCardAction { card_id, .. } = action {
+                if *card_id == 28 {
+                    return action.clone();
+                }
             }
         }
         // MILESTONE-READY MC RESERVE (NEW): from gen 9, when some
