@@ -80,7 +80,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-                "playcard/card-action 1-ply lookahead + champion heuristics".to_string()
+                "econ weight 150 lookahead + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -587,7 +587,7 @@ fn play_value(state: &GameState, me: usize) -> i64 {
     };
     let me_vp = tfm_engine_rs::outcome::player_total_vp(state, me);
     let other_vp = tfm_engine_rs::outcome::player_total_vp(state, other);
-    (1000.0 * (me_vp - other_vp) as f64 + 100.0 * (econ(&state.players[me]) - econ(&state.players[other]))) as i64
+    (1000.0 * (me_vp - other_vp) as f64 + 150.0 * (econ(&state.players[me]) - econ(&state.players[other]))) as i64
 }
 
 /// CARD-ACTION LOOKAHEAD: score each available PerformCardAction by
