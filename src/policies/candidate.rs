@@ -57,6 +57,9 @@
 //! 17. Special-tile placement bonus-max (NEW): place_tile pendings for
 //!     special tiles (mining areas, preserves, ...) score candidate hexes
 //!     by placement bonus instead of a uniform draw.
+//! 18. Generic decision lookahead (NEW): pending prompts not covered by
+//!     the specific rules (resource choices, steals, buy-or-discard
+//!     prompts...) resolve by the same real-effect lookahead.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -253,6 +256,14 @@ impl Policy for TfmPolicy {
         // spent on the best action first).
         if let Action::PerformCardAction { .. } = &picked {
             if let Some(best) = best_card_action_by_lookahead(state, player_id, &viable) {
+                return best;
+            }
+        }
+        // ...then GENERIC DECISION LOOKAHEAD (NEW): for pending-decision
+        // prompts not covered above (resource choices, steals, ...),
+        // resolve by the real-effect lookahead as the last fallback.
+        if let Action::CompletePlayerDecision { .. } = &picked {
+            if let Some(best) = best_decision_by_lookahead(state, player_id, &viable) {
                 return best;
             }
         }
@@ -629,6 +640,42 @@ fn best_card_action_by_lookahead(
     let baseline = play_value(state, player_id);
     let mut best: Option<(i64, &Action)> = None;
     for a in &ca {
+        let mut s = state.clone();
+        let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
+            Ok(()) => play_value(&s, player_id) - baseline,
+            Err(_) => i64::MIN / 4,
+        };
+        if best.map_or(true, |(bv, _)| v > bv) {
+            best = Some((v, a));
+        }
+    }
+    best.map(|(_, a)| (*a).clone())
+}
+
+/// GENERIC DECISION LOOKAHEAD: score each CompletePlayerDecision option
+/// for the CURRENT pending by applying it to a clone; the caller keeps the
+/// draw when the prompt is one of the explicitly-handled kinds.
+fn best_decision_by_lookahead(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let handled_kinds = ["tile_placement", "player_target", "robinson_lowest_production"];
+    let pending = state.players[player_id].pending_player_decision.as_ref()?;
+    if handled_kinds.contains(&pending.kind.as_str()) {
+        return None;
+    }
+    let opts: Vec<&Action> = viable
+        .iter()
+        .filter(|a| matches!(**a, Action::CompletePlayerDecision { .. }))
+        .map(|a| *a)
+        .collect();
+    if opts.is_empty() {
+        return None;
+    }
+    let baseline = play_value(state, player_id);
+    let mut best: Option<(i64, &Action)> = None;
+    for a in &opts {
         let mut s = state.clone();
         let v = match tfm_engine_rs::transition::apply_action_mut(&mut s, player_id, a) {
             Ok(()) => play_value(&s, player_id) - baseline,
