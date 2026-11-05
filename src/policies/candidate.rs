@@ -74,7 +74,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "robinson production tie-break + champion heuristics".to_string()
+        "corp actions first (UNMI TR/3mc, Robinson) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -226,15 +226,6 @@ impl Policy for TfmPolicy {
                 if let Some(buy) = buys.get(self.rng.choose_index(buys.len())) {
                     return (*buy).clone();
                 }
-            }
-        }
-        // ...then ROBINSON PRODUCTION TIE-BREAK (NEW): when the pending
-        // "robinson_lowest_production" is resolved, pick the tied-lowest
-        // production with the best economic weight (titanium > steel >
-        // mc > energy/heat > plants) instead of the uniform draw's pick.
-        if let Action::CompletePlayerDecision { .. } = &picked {
-            if let Some(best) = best_robinson_choice(state, player_id, &viable) {
-                return best;
             }
         }
         // ...then NO SELF-HARM: if we drew a player-target decision for a
@@ -517,45 +508,4 @@ fn best_leading_award(
         }
     }
     None
-}
-
-/// ROBINSON TIE-BREAK: among the "robinson_lowest_production" decision
-/// options (Str production names), pick the best-weighted one:
-/// titanium_prod 3, steel_prod 2.2, mc_prod 1.4, energy/heat 1, plants 0.7.
-fn best_robinson_choice(
-    state: &GameState,
-    player_id: usize,
-    viable: &[&Action],
-) -> Option<Action> {
-    let pending = state.players[player_id].pending_player_decision.as_ref()?;
-    if pending.kind != "robinson_lowest_production" {
-        return None;
-    }
-    let weight = |name: &str| -> i64 {
-        match name {
-            "titanium_prod" => 30,
-            "steel_prod" => 22,
-            "mc_prod" => 14,
-            "energy_prod" | "heat_prod" => 10,
-            "plant_prod" => 7,
-            _ => 10,
-        }
-    };
-    let mut best: Option<(i64, &Action)> = None;
-    for a in viable {
-        let Action::CompletePlayerDecision { decision, value } = a else {
-            continue;
-        };
-        if decision != "robinson_lowest_production" {
-            continue;
-        }
-        let DecisionValue::Str(name) = value else {
-            continue;
-        };
-        let w = weight(name.as_str());
-        if best.map_or(true, |(bw, _)| w > bw) {
-            best = Some((w, a));
-        }
-    }
-    best.map(|(_, a)| (*a).clone())
 }
