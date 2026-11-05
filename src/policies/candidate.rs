@@ -8,13 +8,14 @@
 //!    sell only in the desperation pool.
 //! 3. Payment discipline: when a PlayCard is drawn, switch to the card's
 //!    best enumerated payment variant (Steel > Titanium > MC).
-//! 4. Free conversions first (NEW): `ConvertPlants` (8 plants → greenery:
+//! 4. Free conversions first: `ConvertPlants` (8 plants → greenery:
 //!    +1 TR + 1 own-greenery VP) and `ConvertHeat` (8 heat → temperature:
 //!    +1 TR) spend resources with no other sink and no MC — take them
 //!    before anything else whenever legal. (Plants before heat: the
 //!    plant route also banks a greenery VP.)
-//! The opening choice remains a uniform sample over the joint (corp,
-//! prelude, kept) space, exactly like the baseline.
+//! 5. Opening liquidity (NEW): sample the opening (corp, pair) uniformly
+//!    as before, but always keep ZERO opening cards — keep the starting
+//!    MC liquid instead of spending 3 MC per card up front.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -39,7 +40,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no-pass, no-sell, resource payments, free conversions first".to_string()
+        "opening: uniform corp/pair, keep nothing (max liquidity)".to_string()
     }
 
     fn generate_action(
@@ -53,8 +54,10 @@ impl Policy for TfmPolicy {
         }
         // The opening prompt carries a SINGLE OpeningChoice action that
         // describes the whole joint (corp, prelude pair, kept-cards)
-        // space — expand it and sample uniformly (baseline behavior,
-        // untouched by this experiment).
+        // space — sample (corp, pair) uniformly as the champion does but
+        // always keep ZERO opening cards: maximize starting liquidity
+        // (each opening card costs 3 MC; the uniform baseline keeps ~half
+        // the budget on average).
         for action in actions {
             if let Action::OpeningChoice {
                 max_keep,
@@ -66,7 +69,19 @@ impl Policy for TfmPolicy {
                 if choices.is_empty() {
                     return action.clone();
                 }
-                return choices[self.rng.choose_index(choices.len())].clone();
+                let mut sampled =
+                    choices[self.rng.choose_index(choices.len())].clone();
+                if let Action::OpeningChoice { corp_index, prelude_indices, max_keep: mk, pair_budgets: pb, .. } = sampled
+                {
+                    sampled = Action::OpeningChoice {
+                        corp_index,
+                        prelude_indices,
+                        kept_card_indices: Vec::new(),
+                        max_keep: mk,
+                        pair_budgets: pb,
+                    };
+                }
+                return sampled;
             }
         }
         // NEVER PASS and NEVER WASTE HAND: ignore Pass/PassSecondAction and
