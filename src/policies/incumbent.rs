@@ -8,13 +8,15 @@
 //!    sell only in the desperation pool.
 //! 3. Payment discipline: when a PlayCard is drawn, switch to the card's
 //!    best enumerated payment variant (Steel > Titanium > MC).
-//! 4. Free conversions first (NEW): `ConvertPlants` (8 plants → greenery:
+//! 4. Free conversions first: `ConvertPlants` (8 plants → greenery:
 //!    +1 TR + 1 own-greenery VP) and `ConvertHeat` (8 heat → temperature:
 //!    +1 TR) spend resources with no other sink and no MC — take them
 //!    before anything else whenever legal. (Plants before heat: the
 //!    plant route also banks a greenery VP.)
-//! The opening choice remains a uniform sample over the joint (corp,
-//! prelude, kept) space, exactly like the baseline.
+//! 5. Late-game milestones (NEW): claim milestones (8 MC → 5 VP
+//!    guaranteed) as soon as affordable from generation 13 on, when the
+//!    compounding value of remaining production has collapsed. Awards
+//!    stay unfunded (their VP goes to the metric leader at game end).
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -39,12 +41,12 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no-pass, no-sell, resource payments, free conversions first".to_string()
+        "late-game milestones (gen>=13) + champion heuristics".to_string()
     }
 
     fn generate_action(
         &mut self,
-        _state: &mut GameState,
+        state: &mut GameState,
         _player_id: usize,
         actions: &[Action],
     ) -> Action {
@@ -103,6 +105,20 @@ impl Policy for TfmPolicy {
         for action in actions {
             if matches!(action, Action::ConvertPlants { .. } | Action::ConvertHeat { .. }) {
                 return action.clone();
+            }
+        }
+        // LATE-GAME VP PURCHASES: milestones (8 MC → 5 VP, 0.62 VP/MC —
+        // the best guaranteed VP/MC in the game) lose to compounding
+        // capital in the mid-game (measured earlier), but in the ENDGAME
+        // the marginal value of remaining production collapses — claim as
+        // soon as affordable from generation 13 on. (Awards are NOT
+        // blindly funded: their 5 VP goes to the end-game metric leader,
+        // not necessarily the funder.)
+        if state.generation >= 13 {
+            for action in actions {
+                if matches!(action, Action::ClaimMilestone { .. }) {
+                    return action.clone();
+                }
             }
         }
         // Uniform draw over the same pool as the no-sell version...
