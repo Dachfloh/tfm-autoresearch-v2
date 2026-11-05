@@ -8,15 +8,18 @@
 //!    sell only in the desperation pool.
 //! 3. Payment discipline: when a PlayCard is drawn, switch to the card's
 //!    best enumerated payment variant (Steel > Titanium > MC).
-//! 4. Free conversions first (NEW): `ConvertPlants` (8 plants → greenery:
+//! 4. Free conversions first: `ConvertPlants` (8 plants → greenery:
 //!    +1 TR + 1 own-greenery VP) and `ConvertHeat` (8 heat → temperature:
 //!    +1 TR) spend resources with no other sink and no MC — take them
 //!    before anything else whenever legal. (Plants before heat: the
 //!    plant route also banks a greenery VP.)
+//! 5. SP upgrade (NEW): when the draw lands on a StandardProject, play
+//!    the best TR-rate project available instead: Asteroid > Aquifer >
+//!    Greenery > City > PowerPlant. Draw probabilities unchanged.
 //! The opening choice remains a uniform sample over the joint (corp,
 //! prelude, kept) space, exactly like the baseline.
 
-use tfm_engine_rs::actions::{Action, PaymentMethod};
+use tfm_engine_rs::actions::{Action, PaymentMethod, SpName};
 use tfm_engine_rs::agents::opening_choices;
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::state::GameState;
@@ -39,7 +42,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no-pass, no-sell, resource payments, free conversions first".to_string()
+        "no-pass/no-sell, resource payments, free converts, TR-rank SPs".to_string()
     }
 
     fn generate_action(
@@ -107,6 +110,17 @@ impl Policy for TfmPolicy {
         }
         // Uniform draw over the same pool as the no-sell version...
         let picked = viable[self.rng.choose_index(viable.len())].clone();
+        // ...then SP UPGRADE: if we drew a StandardProject, switch it to
+        // the currently-available project with the best TR rate —
+        // Asteroid (14 MC → temp, 1 TR) > Aquifer (18 → ocean) >
+        // Greenery (23 → greenery) > City (25 → city+mc_prod) >
+        // PowerPlant (11 → energy prod, slowest to convert to TR). The
+        // DRAW probabilities are unchanged; only the variant played.
+        if let Action::StandardProject { .. } = picked {
+            if let Some(best) = best_tr_project(&viable) {
+                return best;
+            }
+        }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
         // that card's best enumerated payment variant: Steel > Titanium >
         // MC. (Each variant is a separate enumerated action; the pick
@@ -118,6 +132,27 @@ impl Policy for TfmPolicy {
         }
         picked
     }
+}
+
+/// The best available standard project, by TR-per-MC ranking:
+/// Asteroid > Aquifer > Greenery > City > PowerPlant.
+fn best_tr_project(viable: &[&Action]) -> Option<Action> {
+    for name in [
+        SpName::Asteroid,
+        SpName::Aquifer,
+        SpName::Greenery,
+        SpName::City,
+        SpName::PowerPlant,
+    ] {
+        for a in viable {
+            if let Action::StandardProject { name: n, .. } = **a {
+                if n == name {
+                    return Some((*a).clone());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The card's best enumerated payment-variant action: Steel > Titanium >
