@@ -45,6 +45,9 @@
 //!     milestone and mc < 8, drop MC-costing plays (MC-paid cards, SPs,
 //!     research buys, award funds) so the claim lands sooner; free
 //!     actions stay.
+//! 14. Claims before free converts (NEW): milestone claims (MC-gated,
+//!     raceable — the opponent acts in between our turns) jump ahead of
+//!     the free conversions from gen 9 on.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -128,6 +131,15 @@ impl Policy for TfmPolicy {
             }
             return passes[0].clone();
         }
+        // LATE-GAME VP PURCHASES (knob retune: gate at gen 11 — without
+        // SP purchases MC accumulates faster; claims start earlier).
+        if state.generation >= 9 {
+            for action in actions {
+                if matches!(action, Action::ClaimMilestone { .. }) {
+                    return action.clone();
+                }
+            }
+        }
         // FREE CONVERSIONS FIRST: ConvertPlants (8 plants → greenery) and
         // ConvertHeat (8 heat → temperature) both bank TR for resources
         // with no other sink. Plants first (extra greenery VP). ConvertHeat
@@ -139,15 +151,6 @@ impl Policy for TfmPolicy {
                     if !(matches!(action, Action::ConvertHeat { .. }) && state.global_params.temperature >= tfm_engine_rs::state::MAX_TEMPERATURE))
             {
                 return action.clone();
-            }
-        }
-        // LATE-GAME VP PURCHASES (knob retune: gate at gen 11 — without
-        // SP purchases MC accumulates faster; claims start earlier).
-        if state.generation >= 9 {
-            for action in actions {
-                if matches!(action, Action::ClaimMilestone { .. }) {
-                    return action.clone();
-                }
             }
         }
         // MILESTONE-READY MC RESERVE (NEW): from gen 9, when some
