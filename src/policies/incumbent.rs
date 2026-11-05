@@ -1,27 +1,31 @@
-//! CANDIDATE policy — no-pass, no-sell, resource payments, free
-//! conversions first.
+//! CANDIDATE policy — champion heuristics + placement quality.
 //!
 //! Ideas over the random baseline:
 //! 1. Never take `Pass`/`PassSecondAction` while any real action is legal.
 //! 2. Sell-patent discipline: ban `SellPatents` from the preferred pool
 //!    (it is once-per-hand-card filler that discards the hand for 2 MC);
 //!    sell only in the desperation pool.
-//! 3. Payment discipline: when a PlayCard is drawn, switch to the card's
-//!    best enumerated payment variant (Steel > Titanium > MC).
+//! 3. Payment discipline: when a PlayCard is played, use the card's best
+//!    enumerated payment variant (Steel > Titanium > MC).
 //! 4. Free conversions first: `ConvertPlants` (8 plants → greenery:
 //!    +1 TR + 1 own-greenery VP) and `ConvertHeat` (8 heat → temperature:
 //!    +1 TR) spend resources with no other sink and no MC — take them
-//!    before anything else whenever legal. (Plants before heat: the
-//!    plant route also banks a greenery VP.)
-//! 5. Late-game milestones (NEW): claim milestones (8 MC → 5 VP
+//!    before anything else whenever legal.
+//! 5. Late-game milestones: claim milestones (8 MC → 5 VP
 //!    guaranteed) as soon as affordable from generation 13 on, when the
 //!    compounding value of remaining production has collapsed. Awards
 //!    stay unfunded (their VP goes to the metric leader at game end).
+//! 6. Placement quality (NEW): when the prompt is a tile-placement
+//!    pending decision, score the candidate hexes — greenery: most
+//!    adjacent own city-like tiles; city-like: most adjacent greenery +
+//!    future empty spots; ocean: best placement bonus — and take the
+//!    best. The uniform draw is replaced only for placement prompts.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
+use tfm_engine_rs::data::jstr;
 use tfm_engine_rs::rng::PythonRng;
-use tfm_engine_rs::state::GameState;
+use tfm_engine_rs::state::{Bonus, GameState, HexKind};
 
 use crate::Policy;
 
@@ -41,13 +45,13 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "late-game milestones (gen>=13) + champion heuristics".to_string()
+        "placement quality (city/greenery/ocean hex scoring) + champion heuristics".to_string()
     }
 
     fn generate_action(
         &mut self,
         state: &mut GameState,
-        _player_id: usize,
+        player_id: usize,
         actions: &[Action],
     ) -> Action {
         if actions.is_empty() {
@@ -123,6 +127,15 @@ impl Policy for TfmPolicy {
         }
         // Uniform draw over the same pool as the no-sell version...
         let picked = viable[self.rng.choose_index(viable.len())].clone();
+        // ...then PLACEMENT QUALITY: if the picked action resolves a
+        // tile-placement decision, upgrade it to the best-scored hex (see
+        // the helper below) instead of the uniform draw's hex. Draw
+        // probabilities unchanged; only the hex chosen.
+        if matches!(picked, Action::CompletePlayerDecision { .. }) {
+            if let Some(best) = best_placement(state, player_id, &viable) {
+                return best;
+            }
+        }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
         // that card's best enumerated payment variant: Steel > Titanium >
         // MC. (Each variant is a separate enumerated action; the pick
@@ -134,6 +147,93 @@ impl Policy for TfmPolicy {
         }
         picked
     }
+}
+
+/// PLACEMENT QUALITY: among tile-placement decision actions (kind
+/// "tile_placement" via `CompletePlayerDecision`), return the
+/// highest-scored candidate:
+/// * greenery: most adjacent OWN city-like tiles (each banks +1 city VP);
+/// * city-like: most adjacent greenery now, tie-break by adjacent empties
+///   (future greenery spots);
+/// * ocean: highest placement-bonus value (titanium 3, steel/plant 2,
+///   card 1);
+/// * anything else: None (caller keeps the uniform draw).
+fn best_placement(state: &GameState, player_id: usize, viable: &[&Action]) -> Option<Action> {
+    let pending = state.players[player_id].pending_player_decision.as_ref()?;
+    if pending.kind != "tile_placement" {
+        return None;
+    }
+    let effect = pending.effect.as_ref();
+    let effect_type = effect
+        .and_then(|e| jstr(e, "type"))
+        .unwrap_or_default()
+        .to_string();
+    let tile_type = effect
+        .and_then(|e| jstr(e, "tile_type"))
+        .unwrap_or_default()
+        .to_string();
+    let placement = match (effect_type.as_str(), tile_type.as_str()) {
+        ("place_city", _) | ("place_capital", _) => PlacementKind::City,
+        ("place_greenery", _) => PlacementKind::Greenery,
+        ("place_ocean", _) => PlacementKind::Ocean,
+        ("place_tile", "commercial_district") | ("place_tile", "industrial_center")
+        | ("place_tile", "capital") => PlacementKind::City,
+        _ => return None,
+    };
+    let board = &state.board;
+    let mut best: Option<(i64, usize, &Action)> = None;
+    for a in viable {
+        let Action::CompletePlayerDecision { decision, value } = a else {
+            continue;
+        };
+        if decision != "tile_placement" {
+            continue;
+        }
+        let Some((col, row)) = value.pair_key() else { continue };
+        let score: i64 = match placement {
+            PlacementKind::Ocean => board
+                .hexes
+                .iter()
+                .find(|h| h.col == col as i32 && h.row == row as i32)
+                .map(|h| {
+                    h.placement_bonus
+                        .iter()
+                        .map(|b| match b {
+                            Bonus::Titanium => 3,
+                            Bonus::Steel | Bonus::Plant => 2,
+                            Bonus::Card => 1,
+                        })
+                        .sum::<i64>()
+                })
+                .unwrap_or(0),
+            PlacementKind::Greenery => board
+                .neighbors(col as i32, row as i32)
+                .filter(|n| n.kind.counts_as_city() && n.owner == Some(player_id))
+                .count() as i64
+                * 2,
+            PlacementKind::City => {
+                let greens = board
+                    .neighbors(col as i32, row as i32)
+                    .filter(|n| n.kind == HexKind::Greenery)
+                    .count() as i64;
+                let empties = board
+                    .neighbors(col as i32, row as i32)
+                    .filter(|n| n.kind.is_empty())
+                    .count() as i64;
+                greens * 2 + empties
+            }
+        };
+        if best.map_or(true, |(bs, _, _)| score > bs) {
+            best = Some((score, 0, a));
+        }
+    }
+    best.map(|(_, _, a)| (*a).clone())
+}
+
+enum PlacementKind {
+    City,
+    Greenery,
+    Ocean,
 }
 
 /// The card's best enumerated payment-variant action: Steel > Titanium >
