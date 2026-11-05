@@ -27,6 +27,10 @@
 //!    NEGATIVE effect amount, always target the other player — the
 //!    engine legally lists self as a target and the uniform draw
 //!    sometimes self-sabotages.
+//! 9. Don't ConvertHeat at max temperature (NEW): raise_temperature()
+//!    no-ops at 8°C while ConvertHeat still consumes the 8 heat —
+//!    skip the conversion then (heat is worth more as cash/fuel than
+//!    8-for-nothing).
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -53,7 +57,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no self-harm targeting + draft picks + placement + champion".to_string()
+        "no ConvertHeat at max temp + self-harm guard + champion".to_string()
     }
 
     fn generate_action(
@@ -113,9 +117,14 @@ impl Policy for TfmPolicy {
         }
         // FREE CONVERSIONS FIRST: ConvertPlants (8 plants → greenery) and
         // ConvertHeat (8 heat → temperature) both bank TR for resources
-        // with no other sink. Plants first (extra greenery VP).
+        // with no other sink. Plants first (extra greenery VP). ConvertHeat
+        // is SKIPPED at max temperature: raise_temperature() no-ops there,
+        // so the engine would still consume the 8 heat for ZERO return.
         for action in actions {
-            if matches!(action, Action::ConvertPlants { .. } | Action::ConvertHeat { .. }) {
+            if matches!(action, Action::ConvertPlants { .. }
+                | Action::ConvertHeat { .. }
+                    if !(matches!(action, Action::ConvertHeat { .. }) && state.global_params.temperature >= tfm_engine_rs::state::MAX_TEMPERATURE))
+            {
                 return action.clone();
             }
         }
