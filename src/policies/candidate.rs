@@ -52,6 +52,7 @@
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
 use tfm_engine_rs::data::{card_data, jarray, jint, jstr};
+use tfm_engine_rs::payment::discounted_card_cost;
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::rules::card_requirement_failure_reason;
 use tfm_engine_rs::state::{Bonus, DecisionValue, GameState, HexKind};
@@ -74,7 +75,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "corp actions first (UNMI TR/3mc, Robinson) + champion heuristics".to_string()
+        "cheapest-playable playcard + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -226,6 +227,15 @@ impl Policy for TfmPolicy {
                 if let Some(buy) = buys.get(self.rng.choose_index(buys.len())) {
                     return (*buy).clone();
                 }
+            }
+        }
+        // ...then CHEAPEST-PLAYABLE (NEW): when a PlayCard is drawn, play
+        // the cheapest affordable card instead (its best payment variant).
+        // Cheap plays first keep MC available so more cards actually get
+        // played each generation; every card still cycles through.
+        if let Action::PlayCard { .. } = &picked {
+            if let Some(cheap) = cheapest_playable_card(state, player_id, &viable) {
+                return cheap;
             }
         }
         // ...then NO SELF-HARM: if we drew a player-target decision for a
@@ -508,4 +518,39 @@ fn best_leading_award(
         }
     }
     None
+}
+
+/// CHEAPEST-PLAYABLE: among PlayCard actions in `viable`, return the
+/// lowest-discounted-cost card's best payment variant.
+fn cheapest_playable_card(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let player = &state.players[player_id];
+    let mut best: Option<(i32, u32, Action)> = None;
+    for a in viable {
+        let Action::PlayCard { card_id, .. } = a else {
+            continue;
+        };
+        let Some(data) = card_data(*card_id) else { continue };
+        let tags: Vec<String> = jarray(data, "tags")
+            .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let cost = discounted_card_cost(
+            jint(data, "cost").unwrap_or(0) as i32,
+            player,
+            &tags,
+        );
+        let id = *card_id;
+        if best
+            .as_ref()
+            .map_or(true, |(bc, bid, _)| cost < *bc || (cost == *bc && id < *bid))
+        {
+            if let Some(variant) = best_card_payment_variant(viable, id) {
+                best = Some((cost, id, variant));
+            }
+        }
+    }
+    best.map(|(_, _, action)| action)
 }
