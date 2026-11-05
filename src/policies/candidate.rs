@@ -1,4 +1,4 @@
-//! CANDIDATE policy — no-pass + never SellPatents.
+//! CANDIDATE policy — no-pass, no-sell, resource payments.
 //!
 //! Ideas over the random baseline:
 //! 1. Never take `Pass`/`PassSecondAction` while any real action is legal
@@ -9,11 +9,16 @@
 //!    its prompt probability discarding its own hand for 2 MC each. Ban it
 //!    from the preferred pool; sell only in the desperation pool (only
 //!    sells + passes offered).
-//! Everything else stays uniform among non-pass, non-sell actions; the
-//! opening choice remains a uniform sample over the joint (corp, prelude,
-//! kept) space, exactly like the baseline.
+//! 3. Payment discipline (ONE CARD PICKED = ONE DIFFERENCE): the pool is
+//!    sampled exactly as in the no-sell version (same probabilities), but
+//!    when the sampled action is a `PlayCard`, it is switched to that
+//!    card's best enumerated payment variant — Steel (building tag) >
+//!    Titanium (space tag) > MC. Steel/titanium are otherwise dead value
+//!    at game end; MC is the most flexible currency.
+//! The opening choice remains a uniform sample over the joint (corp,
+//! prelude, kept) space, exactly like the baseline.
 
-use tfm_engine_rs::actions::Action;
+use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::state::GameState;
@@ -36,7 +41,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no-pass + never SellPatents while a real action exists".to_string()
+        "no-pass, no-sell, steel/titanium before MC payments".to_string()
     }
 
     fn generate_action(
@@ -94,6 +99,41 @@ impl Policy for TfmPolicy {
             }
             return viable[self.rng.choose_index(viable.len())].clone();
         }
-        viable[self.rng.choose_index(viable.len())].clone()
+        // Uniform draw over the same pool as the no-sell version...
+        let picked = viable[self.rng.choose_index(viable.len())].clone();
+        // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
+        // that card's best enumerated payment variant: Steel > Titanium >
+        // MC. (Each variant is a separate enumerated action; the pick
+        // probability of the CARD is unchanged — only the variant chosen.)
+        if let Action::PlayCard { card_id, .. } = picked {
+            if let Some(best) = best_card_payment_variant(&viable, card_id) {
+                return best;
+            }
+        }
+        picked
     }
+}
+
+/// The card's best enumerated payment-variant action: Steel > Titanium >
+/// MC (None if none of the three variants is in the pool).
+fn best_card_payment_variant(viable: &[&Action], card_id: u32) -> Option<Action> {
+    for method in [
+        PaymentMethod::Steel,
+        PaymentMethod::Titanium,
+        PaymentMethod::Mc,
+    ] {
+        for a in viable {
+            if let Action::PlayCard {
+                card_id: id,
+                payment_method: Some(m),
+                ..
+            } = **a
+            {
+                if id == card_id && m == method {
+                    return Some((*a).clone());
+                }
+            }
+        }
+    }
+    None
 }
