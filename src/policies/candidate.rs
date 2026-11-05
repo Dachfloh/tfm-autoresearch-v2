@@ -1,25 +1,28 @@
-//! CANDIDATE policy — no-pass, no-sell, resource payments, free
-//! conversions first.
+//! CANDIDATE policy — champion heuristics + value-scored card upgrade.
 //!
 //! Ideas over the random baseline:
 //! 1. Never take `Pass`/`PassSecondAction` while any real action is legal.
 //! 2. Sell-patent discipline: ban `SellPatents` from the preferred pool
 //!    (it is once-per-hand-card filler that discards the hand for 2 MC);
 //!    sell only in the desperation pool.
-//! 3. Payment discipline: when a PlayCard is drawn, switch to the card's
-//!    best enumerated payment variant (Steel > Titanium > MC).
+//! 3. Payment discipline: when a PlayCard is played, use the card's best
+//!    enumerated payment variant (Steel > Titanium > MC).
 //! 4. Free conversions first: `ConvertPlants` (8 plants → greenery:
 //!    +1 TR + 1 own-greenery VP) and `ConvertHeat` (8 heat → temperature:
 //!    +1 TR) spend resources with no other sink and no MC — take them
-//!    before anything else whenever legal. (Plants before heat: the
-//!    plant route also banks a greenery VP.)
-//! 5. Late-game milestones (NEW): claim milestones (8 MC → 5 VP
-//!    guaranteed) as soon as affordable from generation 13 on, when the
-//!    compounding value of remaining production has collapsed. Awards
-//!    stay unfunded (their VP goes to the metric leader at game end).
+//!    before anything else whenever legal.
+//! 5. Late-game milestones: claim milestones (8 MC → 5 VP guaranteed) as
+//!    soon as affordable from generation 13 on. Awards stay unfunded
+//!    (their VP goes to the metric leader at game end).
+//! 6. Value-scored card upgrade (NEW): when the uniform draw lands on a
+//!    PlayCard, play the highest-estimated-value affordable card instead
+//!    (estimate = direct VP + crude immediate-effect values − effective
+//!    cost). Draw probabilities unchanged; only the card played changes.
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
+use tfm_engine_rs::data::{card_data, jarray, jint, jstr};
+use tfm_engine_rs::payment::discounted_card_cost;
 use tfm_engine_rs::rng::PythonRng;
 use tfm_engine_rs::state::GameState;
 
@@ -41,12 +44,12 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "late-game milestones (gen>=13) + champion heuristics".to_string()
+        "value-scored card upgrade + champion heuristics".to_string()
     }
 
     fn generate_action(
         &mut self,
-        state: &mut GameState,
+        _state: &mut GameState,
         _player_id: usize,
         actions: &[Action],
     ) -> Action {
@@ -107,28 +110,28 @@ impl Policy for TfmPolicy {
                 return action.clone();
             }
         }
-        // LATE-GAME VP PURCHASES: milestones (8 MC → 5 VP, 0.62 VP/MC —
-        // the best guaranteed VP/MC in the game) lose to compounding
-        // capital in the mid-game (measured earlier), but in the ENDGAME
-        // the marginal value of remaining production collapses — claim as
-        // soon as affordable from generation 13 on. (Awards are NOT
-        // blindly funded: their 5 VP goes to the end-game metric leader,
-        // not necessarily the funder.)
-        if state.generation >= 13 {
+        // LATE-GAME VP PURCHASES: milestones (8 MC → 5 VP) in the endgame
+        // when the marginal value of production has collapsed.
+        if _state.generation >= 13 {
             for action in actions {
                 if matches!(action, Action::ClaimMilestone { .. }) {
                     return action.clone();
                 }
             }
         }
-        // Uniform draw over the same pool as the no-sell version...
+        // Uniform draw over the same pool as before...
         let picked = viable[self.rng.choose_index(viable.len())].clone();
-        // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
-        // that card's best enumerated payment variant: Steel > Titanium >
-        // MC. (Each variant is a separate enumerated action; the pick
-        // probability of the CARD is unchanged — only the variant chosen.)
-        if let Action::PlayCard { card_id, .. } = picked {
-            if let Some(best) = best_card_payment_variant(&viable, card_id) {
+        // ...then CARD VALUE UPGRADE: if we drew a PlayCard, play the
+        // highest-estimated-value affordable card instead (its best
+        // payment variant). Draw probabilities of non-card actions
+        // unchanged.
+        if let Action::PlayCard { .. } = picked {
+            let card_actions: Vec<&Action> = viable
+                .iter()
+                .filter(|a| matches!(***a, Action::PlayCard { .. }))
+                .map(|a| *a)
+                .collect();
+            if let Some(best) = best_value_card(_state, _player_id, &card_actions) {
                 return best;
             }
         }
@@ -136,15 +139,75 @@ impl Policy for TfmPolicy {
     }
 }
 
-/// The card's best enumerated payment-variant action: Steel > Titanium >
-/// MC (None if none of the three variants is in the pool).
-fn best_card_payment_variant(viable: &[&Action], card_id: u32) -> Option<Action> {
+/// Among the PlayCard actions in `card_actions`, return the action for the
+/// card with the highest estimated value (ties: lowest card id), using the
+/// card's best enumerated payment variant.
+fn best_value_card(state: &GameState, player_id: usize, card_actions: &[&Action]) -> Option<Action> {
+    let player = &state.players[player_id];
+    let mut best: Option<(i64, u32, Action)> = None;
+    for action in card_actions {
+        let Action::PlayCard { card_id, .. } = **action else {
+            continue;
+        };
+        let Some(data) = card_data(card_id) else { continue };
+        let tags: Vec<String> = jarray(data, "tags")
+            .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let cost = discounted_card_cost(jint(data, "cost").unwrap_or(0) as i32, player, &tags);
+
+        // Crude card value estimate in MC-equivalents: direct VP plus
+        // immediate effects (production at ~7 remaining generations;
+        // resources at their rough sinks), NOT counting the cost.
+        let mut value: i64 = jint(data, "vp").unwrap_or(0);
+        if let Some(effects) = jarray(data, "immediate_effects") {
+            for effect in effects {
+                let amount = jint(effect, "amount").unwrap_or(0);
+                let et = jstr(effect, "type").unwrap_or_default();
+                value += match et {
+                    "prod" | "any_prod" => match jstr(effect, "resource").unwrap_or_default() {
+                        "mc" => 7 * amount,
+                        "steel" => 11 * amount,
+                        "titanium" => 15 * amount,
+                        "plants" => 2 * amount,
+                        "energy" => 3 * amount,
+                        "heat" => 3 * amount,
+                        _ => 2 * amount,
+                    },
+                    "gain_resource" => match jstr(effect, "resource").unwrap_or_default() {
+                        "steel" => 2 * amount,
+                        "titanium" => 3 * amount,
+                        _ => amount,
+                    },
+                    "raise_temperature" | "gain_tr" | "raise_oxygen" => 3,
+                    "place_ocean" | "place_tile" => 3,
+                    "place_city" | "place_greenery" | "place_capital" => 2,
+                    "draw_cards" => amount,
+                    _ => 0,
+                };
+            }
+        }
+        value -= cost as i64;
+        if best
+            .as_ref()
+            .map_or(true, |(v, id, _)| value > *v || (value == *v && card_id < *id))
+        {
+            if let Some(variant) = best_card_payment_variant_of(card_actions, card_id) {
+                best = Some((value, card_id, variant));
+            }
+        }
+    }
+    best.map(|(_, _, action)| action)
+}
+
+/// The card's best enumerated payment-variant action among `card_actions`:
+/// Steel > Titanium > MC (None if absent).
+fn best_card_payment_variant_of(card_actions: &[&Action], card_id: u32) -> Option<Action> {
     for method in [
         PaymentMethod::Steel,
         PaymentMethod::Titanium,
         PaymentMethod::Mc,
     ] {
-        for a in viable {
+        for a in card_actions {
             if let Action::PlayCard {
                 card_id: id,
                 payment_method: Some(m),
