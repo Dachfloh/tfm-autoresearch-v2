@@ -23,10 +23,14 @@
 //! 7. Value-ranked research picks (NEW): in draft rounds, claim the
 //!    highest-estimated-value offered card (crude VP/production estimate,
 //!    requirement-locked cards penalized) instead of a uniform pick.
-//! 8. No self-harm (NEW): for a `player_target` pending decision with a
+//! 8. No self-harm: for a `player_target` pending decision with a
 //!    NEGATIVE effect amount, always target the other player — the
 //!    engine legally lists self as a target and the uniform draw
 //!    sometimes self-sabotages.
+//! 9. Metric-lead award funding (NEW): a drawn award funding late
+//!    (generation ≥ 13) is redirected to an award whose metric we
+//!    currently LEAD; with no led metric we skip funding that prompt
+//!    (blind fundings gift the opponent the end-game metric VP).
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -53,7 +57,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "no self-harm targeting + draft picks + placement + champion".to_string()
+        "metric-lead award funding (late) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -159,6 +163,28 @@ impl Policy for TfmPolicy {
                 return harmless;
             }
         }
+        // ...then AWARD FUNDING DISCIPLINE: a drawn award funding late in
+        // the game is redirected to an award whose metric we currently
+        // LEAD (its 5 VP likely lands with us); with no led metric, skip
+        // funding entirely (a blind fund gifts the opponent the metric).
+        if let Action::FundAward { .. } = &picked {
+            if state.generation >= 13 {
+                if let Some(better) = best_leading_award(state, player_id, &viable) {
+                    return better;
+                }
+                // No led metric this late: skip funding entirely — take a
+                // uniform draw among the non-funding viable actions.
+                let non_fund: Vec<&Action> = viable
+                    .iter()
+                    .filter(|a| !matches!(**a, Action::FundAward { .. }))
+                    .map(|a| *a)
+                    .collect();
+                if !non_fund.is_empty() {
+                    return non_fund[self.rng.choose_index(non_fund.len())].clone();
+                }
+                // Only fundings available: fund as drawn (nothing better).
+            }
+        }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
         // that card's best enumerated payment variant: Steel > Titanium >
         // MC. (Each variant is a separate enumerated action; the pick
@@ -203,6 +229,30 @@ fn best_harmless_target(
         _ => None,
     })
 }
+
+/// AWARD FUNDING DISCIPLINE: among FundAward actions, return the first
+/// award whose metric the player currently leads (strictly > opponent);
+/// None when nothing is led.
+fn best_leading_award(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let other = 1 - player_id;
+    for a in viable {
+        let Action::FundAward { award_id } = a else {
+            continue;
+        };
+        let Some(award) = state.awards.iter().find(|m| m.id == *award_id) else {
+            continue;
+        };
+        if award.metric(state, player_id) > award.metric(state, other) {
+            return Some((*a).clone());
+        }
+    }
+    None
+}
+
 /// Among `SelectOption { kind: "research_pick", index }` actions, pick the
 /// option whose offered card has the highest estimated value. The offer
 /// rides on `state.current_offer` (kind "research_pick").
