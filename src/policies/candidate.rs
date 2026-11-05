@@ -34,7 +34,12 @@
 //! 10. Always buy all drafted cards (NEW): in the research-purchase loop,
 //!    when the uniform draw lands on the STOP action, buy one of the
 //!     remaining drafted cards instead, so the full 4 cards/draft are
-//!     bought every generation.
+//!    bought every generation.
+//! 12. Value-ranked card plays (NEW, retest): when the draw lands on a
+//!     PlayCard, play the highest-estimated-value affordable card
+//!     instead (est − cost, requirement-locked penalized); the failed
+//!     first attempt ran in the sell-heavy context, this retests it in
+//!     the hand-engine context.
 //! 11. Desperation pass-only (NEW): when nothing real is affordable and
 //!     only sells + passes remain, pass instead of selling — keep the
 //!     hand intact and refill via the production phase instead of
@@ -44,6 +49,7 @@ use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
 use tfm_engine_rs::data::{card_data, jarray, jint, jstr};
 use tfm_engine_rs::rng::PythonRng;
+use tfm_engine_rs::payment::discounted_card_cost;
 use tfm_engine_rs::rules::card_requirement_failure_reason;
 use tfm_engine_rs::state::{Bonus, DecisionValue, GameState, HexKind};
 
@@ -65,7 +71,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "milestones from gen 12 + champion heuristics".to_string()
+        "value-ranked card plays (retest) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -187,6 +193,14 @@ impl Policy for TfmPolicy {
                 return harmless;
             }
         }
+        // ...then VALUE-RANKED CARD PLAYS (retest in the new context): if
+        // we drew a PlayCard, play the highest-estimated-value affordable
+        // card instead (its best payment variant). Draws unchanged.
+        if let Action::PlayCard { .. } = picked {
+            if let Some(best) = best_value_card_play(state, player_id, &viable) {
+                return best;
+            }
+        }
         // ...then PAYMENT DISCIPLINE: if we drew a PlayCard, upgrade it to
         // that card's best enumerated payment variant: Steel > Titanium >
         // MC. (Each variant is a separate enumerated action; the pick
@@ -198,6 +212,81 @@ impl Policy for TfmPolicy {
         }
         picked
     }
+}
+
+/// Among `PlayCard` actions in `viable`, return the action for the card
+/// with the highest estimated value (est − effective cost), using its
+/// best enumerated payment variant (Steel > Titanium > MC).
+fn best_value_card_play(
+    state: &GameState,
+    player_id: usize,
+    viable: &[&Action],
+) -> Option<Action> {
+    let player = &state.players[player_id];
+    let card_actions: Vec<&Action> = viable
+        .iter()
+        .filter(|a| matches!(**a, Action::PlayCard { .. }))
+        .map(|a| *a)
+        .collect();
+    if card_actions.is_empty() {
+        return None;
+    }
+    let mut best: Option<(i64, u32, Action)> = None;
+    for action in &card_actions {
+        let Action::PlayCard { card_id, .. } = **action else {
+            continue;
+        };
+        let Some(data) = card_data(card_id) else { continue };
+        let tags: Vec<String> = jarray(data, "tags")
+            .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let cost = discounted_card_cost(
+            jint(data, "cost").unwrap_or(0) as i32,
+            player,
+            &tags,
+        );
+        let mut value: i64 = jint(data, "vp").unwrap_or(0);
+        if let Some(effects) = jarray(data, "immediate_effects") {
+            for effect in effects {
+                let amount = jint(effect, "amount").unwrap_or(0);
+                let et = jstr(effect, "type").unwrap_or_default();
+                value += match et {
+                    "prod" | "any_prod" => match jstr(effect, "resource").unwrap_or_default() {
+                        "mc" => 7 * amount,
+                        "steel" => 11 * amount,
+                        "titanium" => 15 * amount,
+                        "plants" => 2 * amount,
+                        "energy" => 3 * amount,
+                        "heat" => 3 * amount,
+                        _ => 2 * amount,
+                    },
+                    "gain_resource" => match jstr(effect, "resource").unwrap_or_default() {
+                        "steel" => 2 * amount,
+                        "titanium" => 3 * amount,
+                        _ => amount,
+                    },
+                    "raise_temperature" | "gain_tr" | "raise_oxygen" => 3,
+                    "place_ocean" | "place_tile" => 3,
+                    "place_city" | "place_greenery" | "place_capital" => 2,
+                    "draw_cards" => amount,
+                    _ => 0,
+                };
+            }
+        }
+        if card_requirement_failure_reason(state, player_id, data).is_some() {
+            value -= 4;
+        }
+        value -= cost as i64;
+        if best
+            .as_ref()
+            .map_or(true, |(v, id, _)| value > *v || (value == *v && card_id < *id))
+        {
+            if let Some(variant) = best_card_payment_variant(viable, card_id) {
+                best = Some((value, card_id, variant));
+            }
+        }
+    }
+    best.map(|(_, _, action)| action)
 }
 
 /// best_research_pick's estimator lives above; this helper implements the
