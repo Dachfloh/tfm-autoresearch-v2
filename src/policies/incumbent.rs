@@ -39,6 +39,10 @@
 //!     only sells + passes remain, pass instead of selling — keep the
 //!     hand intact and refill via the production phase instead of
 //!     discarding cards at 2 MC each.
+//! 12. Endgame SP ban (NEW): from generation 14, a drawn standard project
+//!     (11-25 MC for ~1 VP — ~8 MC/VP) is redirected into the non-SP
+//!     pool; SPs cannot pay back in the last generations (milestones do:
+//!     1.6 MC/VP).
 
 use tfm_engine_rs::actions::{Action, PaymentMethod};
 use tfm_engine_rs::agents::opening_choices;
@@ -65,7 +69,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "metric-lead award funding (retest) + champion heuristics".to_string()
+        "endgame SP ban (gen>=14) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -203,6 +207,22 @@ impl Policy for TfmPolicy {
                     .collect();
                 if !non_fund.is_empty() {
                     return non_fund[self.rng.choose_index(non_fund.len())].clone();
+                }
+            }
+        }
+        // ...then ENDGAME SP BAN: from gen 14, standard projects (11-25 MC
+        // for ~1 VP-equivalent at ~8 MC/VP) cannot pay back in the last
+        // generations — redirect a drawn SP into the non-SP pool (SP only
+        // if it is all that is left).
+        if let Action::StandardProject { .. } = &picked {
+            if state.generation >= 14 {
+                let non_sp: Vec<&Action> = viable
+                    .iter()
+                    .filter(|a| !matches!(**a, Action::StandardProject { .. }))
+                    .map(|a| *a)
+                    .collect();
+                if !non_sp.is_empty() {
+                    return non_sp[self.rng.choose_index(non_sp.len())].clone();
                 }
             }
         }
