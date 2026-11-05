@@ -181,6 +181,9 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" \
 - Always evaluate with the full **10000 games**; the keep threshold is strictly > 50%.
 - `results.tsv` is never committed — it is appended after commits/reverts,
   so it must never show up as a tracked modification.
+- **Do not check sibling branches:** Do not cheat by checking the results or commit histories
+  of other autoresearch branches, unless explicitly told to do so. You are an independent
+  researcher.
 
 
 ## Never Stop
