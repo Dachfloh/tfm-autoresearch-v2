@@ -74,7 +74,7 @@ impl TfmPolicy {
 
 impl Policy for TfmPolicy {
     fn description(&self) -> String {
-        "corp actions first (UNMI TR/3mc, Robinson) + champion heuristics".to_string()
+        "award funding from gen 8 (metric lead) + champion heuristics".to_string()
     }
 
     fn generate_action(
@@ -236,12 +236,11 @@ impl Policy for TfmPolicy {
                 return harmless;
             }
         }
-        // ...then AWARD FUNDING DISCIPLINE (retest): a drawn award funding
-        // in the endgame is redirected to an award whose metric we
-        // currently LEAD; with no led metric, skip funding this prompt (a
-        // blind fund gifts the opponent the end-game metric).
+        // ...then AWARD FUNDING DISCIPLINE (knob widen: gate at gen 8 —
+        // a leading metric persists through production compounding; fund
+        // affordable-lead awards from mid-game on).
         if let Action::FundAward { .. } = &picked {
-            if state.generation >= 12 {
+            if state.generation >= 8 {
                 if let Some(better) = best_leading_award(state, player_id, &viable) {
                     return better;
                 }
